@@ -429,7 +429,7 @@ private fun Sidebar(
 
 @Composable
 private fun BottomNav(route: String, onSelect: (String) -> Unit, onMore: () -> Unit, modifier: Modifier = Modifier) {
-    val items = ConsoleGroups.first().items
+    val items = MobilePrimary
     val shape = RoundedCornerShape(14.dp)
     Row(
         modifier

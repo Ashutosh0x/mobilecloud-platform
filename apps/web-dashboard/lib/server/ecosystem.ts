@@ -24,6 +24,15 @@ export type RouteDecision = { value: string | null; reason: string };
  * price, or a guessed city. Cost-based routing is refused because this
  * process has no transit bill.
  */
+/** A stored probe older than this is not a latency measurement. */
+export const PROBE_FRESH_MS = 5 * 60 * 1000;
+
+export function freshLatency(checkedAt: number | null, latencyMs: number | null, now = Date.now()): number | null {
+  if (checkedAt == null || latencyMs == null) return null;
+  if (now - checkedAt > PROBE_FRESH_MS) return null;
+  return latencyMs;
+}
+
 export function chooseEndpoint(policy: string, country: string | null, records: RouteCandidate[]): RouteDecision {
   const usable = records.filter((record) => record.healthy !== false);
   if (policy === "cost") {
@@ -137,12 +146,14 @@ export async function ecosystemRoute(
     const records = db.prepare(
       "SELECT id, country, value, weight, priority FROM dns_records WHERE owner_id = ? AND zone_id = ? AND type = 'A'",
     ).all(owner, zone.id) as { id: string; country: string | null; value: string; weight: number; priority: number }[];
-    const pops = db.prepare("SELECT address, healthy, latency_ms AS latencyMs FROM pops WHERE owner_id = ?").all(owner) as { address: string; healthy: number | null; latencyMs: number | null }[];
+    const pops = db.prepare("SELECT address, healthy, latency_ms AS latencyMs, checked_at AS checkedAt FROM pops WHERE owner_id = ?").all(owner) as { address: string; healthy: number | null; latencyMs: number | null; checkedAt: number | null }[];
+    const now = Date.now();
     const decision = chooseEndpoint(zone.policy, url.searchParams.get("country"), records.map((record) => {
       const pop = pops.find((item) => item.address === record.value);
+      const fresh = freshLatency(pop?.checkedAt ?? null, pop?.latencyMs ?? null, now);
       return {
         ...record,
-        latencyMs: pop?.latencyMs ?? null,
+        latencyMs: fresh,
         healthy: pop ? (pop.healthy === null ? null : pop.healthy === 1) : null,
       };
     }));

@@ -220,6 +220,20 @@ fn url_decode(input: &str) -> String {
     out
 }
 
+/// A local image path that stays inside `output_dir/static` after canonicalisation.
+fn static_file_inside(output_dir: &Path, url: &str) -> Option<std::path::PathBuf> {
+    let clean = url.trim_start_matches('/');
+    if clean.is_empty() {
+        return None;
+    }
+    let static_root = output_dir.join("static");
+    let candidate = static_root.join(clean);
+    match (std::fs::canonicalize(&candidate), std::fs::canonicalize(&static_root)) {
+        (Ok(resolved), Ok(root)) if resolved.starts_with(&root) && resolved.is_file() => Some(resolved),
+        _ => None,
+    }
+}
+
 fn mime_for_format(format: &str) -> &'static str {
     match format {
         "avif" => "image/avif",
@@ -242,12 +256,15 @@ fn transform_with_libvips(
     destination: &Path,
 ) -> Result<(), ImageError> {
     // Resolve the source: deployment-relative path or remote URL.
+    //
+    // The path is user-supplied and percent-decoded, so it is not trusted:
+    // `Path::join` does not normalise `..`, and a path such as
+    // `/../../../../etc/passwd` would otherwise escape the artifact root. The
+    // candidate is canonicalised and must stay inside the static directory.
     let local_source = if url.starts_with("http://") || url.starts_with("https://") {
         None
     } else {
-        let clean = url.trim_start_matches('/');
-        let candidate = output_dir.join("static").join(clean);
-        candidate.is_file().then_some(candidate)
+        static_file_inside(output_dir, url)
     };
 
     // Stash the source bytes (download when remote).
@@ -297,6 +314,17 @@ mod tests {
         assert!(!manifest.allows_source("https://evil.example.net/img.png"));
         assert!(manifest.allows_width(640));
         assert!(!manifest.allows_width(999));
+    }
+
+    #[test]
+    fn a_parent_path_cannot_leave_the_static_root() {
+        let root = tempfile::tempdir().unwrap();
+        let image = root.path().join("static").join("img");
+        std::fs::create_dir_all(&image).unwrap();
+        std::fs::write(image.join("a.png"), b"png").unwrap();
+        assert!(static_file_inside(root.path(), "/img/a.png").is_some());
+        assert!(static_file_inside(root.path(), "/../../../../etc/passwd").is_none());
+        assert!(static_file_inside(root.path(), "/img/../img/a.png").is_some());
     }
 
     #[test]

@@ -706,7 +706,7 @@ export function ShellPage() {
       <header className="page-head">
         <div>
           <h2>CloudShell</h2>
-          <p>Commands are a fixed list. They read this database. They do not open a host shell.</p>
+          <p>Allowed commands: help, whoami, projects, deployments, metrics, zones. This is not a host shell.</p>
         </div>
         {cloudshellUrl ? (
           <a className="primary" href={cloudshellUrl} target="_blank" rel="noopener noreferrer">

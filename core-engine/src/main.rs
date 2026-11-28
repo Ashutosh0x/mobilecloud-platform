@@ -1,6 +1,7 @@
 //! MobileCloud engine: private operator API and a separate static deployment listener.
 
 mod builder;
+mod deployment_auth;
 mod proxy;
 mod terminal_gateway;
 
@@ -26,6 +27,8 @@ use hmac::{Hmac, Mac};
 use sha2::Sha256;
 use tokio::sync::{broadcast, Semaphore};
 use tracing::{error, info, warn};
+
+use deployment_auth::deployment_auth;
 
 use builder::{
     atomic_promoter, bun_runner, framework_detector, git_cloner, DeployRecord, DeploymentStore,
@@ -254,7 +257,7 @@ fn terminal_origins() -> Vec<String> {
 
 // An empty expected credential never authenticates. Verify a fixed-size MAC so
 // matching a prefix of the configured credential gives no comparison signal.
-fn token_matches(expected: &[u8], presented: &[u8]) -> bool {
+pub(crate) fn token_matches(expected: &[u8], presented: &[u8]) -> bool {
     if expected.is_empty() || presented.is_empty() {
         return false;
     }
@@ -787,7 +790,13 @@ fn operator_router(state: Arc<AppState>) -> Router {
 }
 
 fn deployment_router(state: Arc<AppState>) -> Router {
-    Router::new().fallback(proxy_handler).with_state(state)
+    // A project token or the operator token is required. A single-project
+    // engine is public only when MOBILECLOUD_DEPLOYMENT_PUBLIC=1, and only
+    // for the host it was configured with.
+    Router::new()
+        .fallback(proxy_handler)
+        .layer(middleware::from_fn_with_state(state.clone(), deployment_auth))
+        .with_state(state)
 }
 
 fn loopback_bind(name: &str, default: &str) -> anyhow::Result<SocketAddr> {
@@ -1431,7 +1440,14 @@ mod tests {
             .0,
             404
         );
-        let (status, response) = request(router, "GET", "/api/example.txt", "", "").await;
+        assert_eq!(
+            request(router.clone(), "GET", "/api/example.txt", "", "")
+                .await
+                .0,
+            401,
+            "a single-project engine is not public unless MOBILECLOUD_DEPLOYMENT_PUBLIC=1"
+        );
+        let (status, response) = request(router, "GET", "/api/example.txt", AUTH, "").await;
         assert_eq!(status, 200);
         assert!(response.ends_with("public asset"));
         assert_eq!(

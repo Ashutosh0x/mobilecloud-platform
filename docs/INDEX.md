@@ -1,3 +1,9 @@
+# Documentation
+
+The handbook for people is [`index.html`](index.html). GitHub Pages publishes this `docs/` folder, so that file is the site home. The markdown files stay here and are linked from the handbook.
+
+The web console and Android register is [WEB-ANDROID-AUDIT-2026-11.md](WEB-ANDROID-AUDIT-2026-11.md). [SECURITY-AUDIT-2026-11.md](SECURITY-AUDIT-2026-11.md) still describes commit `8305cee`.
+
 # FurlPay Proof-of-Reserve Documentation
 
 **Audience:** custodians, CPAs, transfer agents, trading desks, and independent verifiers.

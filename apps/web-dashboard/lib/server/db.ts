@@ -933,6 +933,16 @@ function migrate(db: DatabaseSync) {
       INSERT INTO control_plane_migrations (version) VALUES (11);
     `);
   }
+  if (!db.prepare("SELECT 1 FROM control_plane_migrations WHERE version = 12").get()) {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS auth_throttle (
+        key TEXT PRIMARY KEY,
+        n INTEGER NOT NULL,
+        reset_at INTEGER NOT NULL
+      );
+      INSERT INTO control_plane_migrations (version) VALUES (12);
+    `);
+  }
 }
 
 /** Adds a column only when the table does not already have it. */

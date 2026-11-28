@@ -20,6 +20,7 @@ function useEcosystem() {
   const { setToast } = useCloud();
   const [data, setData] = useState<Snapshot | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<null | { path: string; title: string }>(null);
   async function reload() {
     const next = await request("ecosystem") as Snapshot;
     setData(next);
@@ -46,7 +47,20 @@ function useEcosystem() {
       setToast(reason instanceof Error ? reason.message : "Request failed");
     }
   }
-  return { data, error, submit, remove };
+  function askRemove(path: string, title: string) {
+    setPendingDelete({ path, title });
+  }
+  const confirm = pendingDelete ? (
+    <div className="modal-back" onClick={() => setPendingDelete(null)}>
+      <div className="modal" role="dialog" aria-label={pendingDelete.title} onClick={(event) => event.stopPropagation()}>
+        <h3>{pendingDelete.title}</h3>
+        <p className="sub">This removes the stored row on this server.</p>
+        <button className="danger" type="button" onClick={() => { const path = pendingDelete.path; setPendingDelete(null); void remove(path); }}>Delete</button>
+        <button className="ghost" type="button" onClick={() => setPendingDelete(null)}>Cancel</button>
+      </div>
+    </div>
+  ) : null;
+  return { data, error, submit, askRemove, confirm };
 }
 
 function Unavailable({ rows }: { rows: { name: string; detail: string }[] | undefined }) {
@@ -60,7 +74,7 @@ function Unavailable({ rows }: { rows: { name: string; detail: string }[] | unde
 }
 
 export function DnsView() {
-  const { data, error, submit, remove } = useEcosystem();
+  const { data, error, submit, askRemove, confirm } = useEcosystem();
   const [name, setName] = useState("");
   const [policy, setPolicy] = useState("geolocation");
   const [zoneId, setZoneId] = useState("");
@@ -92,7 +106,7 @@ export function DnsView() {
         {data.zones.map((zone) => (
           <div key={zone.id} className="list-row">
             <div><div className="name">{zone.name}</div><div className="sub">{zone.policy} · TTL {zone.ttl}s · stored locally</div></div>
-            <button className="ghost" type="button" onClick={() => void remove(`dns/zones/${zone.id}`)}>Delete</button>
+            <button className="ghost" type="button" onClick={() => askRemove(`dns/zones/${zone.id}`, `Delete ${zone.name}?`)}>Delete</button>
           </div>
         ))}
         {data.zones.length === 0 && <p className="empty">No zones yet.</p>}
@@ -115,7 +129,7 @@ export function DnsView() {
         {data.records.map((record) => (
           <div key={record.id} className="list-row">
             <div><div className="name">{record.type} {record.name}</div><div className="sub">{record.value} · {record.country || "default"} · weight {record.weight}</div></div>
-            <button className="ghost" type="button" onClick={() => void remove(`dns/records/${record.id}`)}>Delete</button>
+            <button className="ghost" type="button" onClick={() => askRemove(`dns/records/${record.id}`, "Delete this record?")}>Delete</button>
           </div>
         ))}
       </form>
@@ -137,6 +151,7 @@ export function DnsView() {
         </div>
         {decision && <p className="banner">{decision}</p>}
       </form>
+      {confirm}
       <form className="panel" onSubmit={(e: FormEvent) => { e.preventDefault(); void submit("health", { name: checkName, url: checkUrl }, "Health check saved. It has not been probed."); setCheckName(""); setCheckUrl(""); }}>
         <h3>Health checks</h3>
         <div className="form-row">
@@ -159,7 +174,7 @@ export function DnsView() {
 }
 
 export function RegionsView() {
-  const { data, error, submit, remove } = useEcosystem();
+  const { data, error, submit, askRemove, confirm } = useEcosystem();
   const [regionId, setRegionId] = useState("");
   const [name, setName] = useState("");
   const [country, setCountry] = useState("");
@@ -194,18 +209,19 @@ export function RegionsView() {
               <div className="sub">{pop.country}/{pop.continent} · {pop.address} · {pop.healthy === null ? "not probed" : pop.healthy ? `healthy${pop.latencyMs != null ? `, ${pop.latencyMs} ms` : ""}` : "unhealthy"}{pop.sovereignty ? ` · ${pop.sovereignty}` : ""}{pop.costNote ? ` · note: ${pop.costNote}` : ""}</div>
             </div>
             <button className="ghost" type="button" onClick={() => void submit(`pops/${pop.id}/probe`, {}, "Probe finished")}>Probe</button>
-            <button className="ghost" type="button" onClick={() => void remove(`pops/${pop.id}`)}>Delete</button>
+            <button className="ghost" type="button" onClick={() => askRemove(`pops/${pop.id}`, `Delete ${pop.regionId}?`)}>Delete</button>
           </div>
         ))}
         {data.pops.length === 0 && <p className="empty">No regions stored.</p>}
       </article>
+      {confirm}
       <Unavailable rows={data.unavailable.filter((row) => row.name === "BGP and ASN" || row.name === "Public DNS")} />
     </>
   );
 }
 
 export function CdnView() {
-  const { data, error, submit, remove } = useEcosystem();
+  const { data, error, submit, askRemove, confirm } = useEcosystem();
   const [path, setPath] = useState("");
   const [ttl, setTtl] = useState("60");
   if (error) return <p className="banner bad">{error}</p>;
@@ -222,32 +238,35 @@ export function CdnView() {
         {data.cache.map((rule) => (
           <div key={rule.id} className="list-row">
             <div><div className="name">{rule.path}</div><div className="sub">{rule.ttlSeconds}s · not applied</div></div>
-            <button className="ghost" type="button" onClick={() => void remove(`cache/${rule.id}`)}>Delete</button>
+            <button className="ghost" type="button" onClick={() => askRemove(`cache/${rule.id}`, `Delete ${rule.path}?`)}>Delete</button>
           </div>
         ))}
         {data.cache.length === 0 && <p className="empty">No cache rules.</p>}
       </article>
+      {confirm}
     </>
   );
 }
 
 export function FleetView() {
   const { data, error, submit } = useEcosystem();
-  const [cpu, setCpu] = useState("");
-  const [bandwidth, setBandwidth] = useState("");
+  const [cpu, setCpu] = useState<string | null>(null);
+  const [bandwidth, setBandwidth] = useState<string | null>(null);
+  const cpuValue = cpu ?? (data?.fleet.cpuLimit == null ? "" : String(data.fleet.cpuLimit));
+  const bandwidthValue = bandwidth ?? (data?.fleet.bandwidthMb == null ? "" : String(data.fleet.bandwidthMb));
   if (error) return <p className="banner bad">{error}</p>;
   if (!data) return <p className="skeleton" aria-busy="true" />;
   return (
     <>
       <header className="page-head"><div><h2>Fleet</h2><p>{data.fleet.earningsDetail}</p></div></header>
-      <form className="panel" onSubmit={(e) => { e.preventDefault(); void submit("fleet", { optedIn: !data.fleet.optedIn, cpuLimit: cpu, bandwidthMb: bandwidth }, "Fleet policy saved. No phone was enrolled."); }}>
+      <form className="panel" onSubmit={(e) => { e.preventDefault(); void submit("fleet", { optedIn: !data.fleet.optedIn, cpuLimit: cpuValue, bandwidthMb: bandwidthValue }, "Fleet policy saved. No phone was enrolled."); }}>
         <div className="toggle">
           <div><b>{data.fleet.optedIn ? "Opted in" : "Opted out"}</b><div className="sub">Saving this does not put this computer on a mesh.</div></div>
           <button className={data.fleet.optedIn ? "primary" : "ghost"} type="submit">{data.fleet.optedIn ? "Opt out" : "Opt in"}</button>
         </div>
         <div className="form-row">
-          <input aria-label="CPU limit" placeholder="CPU limit" value={cpu} onChange={(e) => setCpu(e.target.value)} />
-          <input aria-label="Bandwidth MB" placeholder="Bandwidth MB" value={bandwidth} onChange={(e) => setBandwidth(e.target.value)} />
+          <input aria-label="CPU limit" placeholder="CPU limit" value={cpuValue} onChange={(e) => setCpu(e.target.value)} />
+          <input aria-label="Bandwidth MB" placeholder="Bandwidth MB" value={bandwidthValue} onChange={(e) => setBandwidth(e.target.value)} />
         </div>
       </form>
       <article className="panel">
@@ -260,7 +279,7 @@ export function FleetView() {
 }
 
 export function FurlPayView() {
-  const { data, error, submit, remove } = useEcosystem();
+  const { data, error, submit, askRemove, confirm } = useEcosystem();
   const [direction, setDirection] = useState("in");
   const [amount, setAmount] = useState("");
   const [currency, setCurrency] = useState("USD");
@@ -288,16 +307,17 @@ export function FurlPayView() {
         {data.ledger.entries.map((entry) => (
           <div key={entry.id} className="list-row">
             <div><div className="name">{entry.direction} {entry.amount} {entry.currency}</div><div className="sub">{entry.memo}</div></div>
-            <button className="ghost" type="button" onClick={() => void remove(`ledger/${entry.id}`)}>Delete</button>
+            <button className="ghost" type="button" onClick={() => askRemove(`ledger/${entry.id}`, "Delete this ledger note?")}>Delete</button>
           </div>
         ))}
       </article>
+      {confirm}
     </>
   );
 }
 
 export function ComplianceView() {
-  const { data, error, submit, remove } = useEcosystem();
+  const { data, error, submit, askRemove, confirm } = useEcosystem();
   const [region, setRegion] = useState("");
   const [regulation, setRegulation] = useState("");
   const [note, setNote] = useState("");
@@ -316,11 +336,12 @@ export function ComplianceView() {
         {data.compliance.map((rule) => (
           <div key={rule.id} className="list-row">
             <div><div className="name">{rule.region} · {rule.regulation}</div><div className="sub">{rule.note}</div></div>
-            <button className="ghost" type="button" onClick={() => void remove(`compliance/${rule.id}`)}>Delete</button>
+            <button className="ghost" type="button" onClick={() => askRemove(`compliance/${rule.id}`, "Delete this note?")}>Delete</button>
           </div>
         ))}
         {data.compliance.length === 0 && <p className="empty">No compliance notes.</p>}
       </article>
+      {confirm}
     </>
   );
 }

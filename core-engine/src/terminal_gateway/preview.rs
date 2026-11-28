@@ -135,7 +135,16 @@ fn random_token() -> String {
 /// them, otherwise the proxy becomes a way to drive the operator API from a
 /// page that the operator opened by accident.
 fn reserved_ports() -> Vec<u16> {
+    // The SSH daemon's port is configurable, so the reserved list has to
+    // read it from the same environment the daemon uses. A relocated SSH
+    // port is still the engine's own control surface and stays unpreviewable.
     let mut ports = vec![2222u16];
+    if let Some(port) = std::env::var("MOBILECLOUD_SSH_PORT")
+        .ok()
+        .and_then(|raw| raw.trim().parse::<u16>().ok())
+    {
+        ports.push(port);
+    }
     for (name, default) in [
         ("MOBILECLOUD_BIND", "127.0.0.1:3000"),
         ("MOBILECLOUD_DEPLOY_BIND", "127.0.0.1:3001"),
@@ -483,6 +492,12 @@ fn strip_hop_by_hop(headers: &mut HeaderMap) {
         "transfer-encoding",
         "upgrade",
         "content-length",
+        // The preview is served from the console origin. A `Set-Cookie` from
+        // the previewed server would be stored for the *console* origin, so a
+        // dev server could overwrite the session cookie. It is never
+        // forwarded.
+        "set-cookie",
+        "set-cookie2",
     ] {
         headers.remove(name);
     }
@@ -572,6 +587,18 @@ mod tests {
     fn query_token_is_stripped() {
         assert_eq!(strip_token("token=abc"), "");
         assert_eq!(strip_token("a=1&token=abc&b=2"), "a=1&b=2");
+    }
+
+    #[test]
+    fn upstream_set_cookie_is_not_forwarded() {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::SET_COOKIE, HeaderValue::from_static("mc_session=stolen"));
+        headers.insert("set-cookie2", HeaderValue::from_static("x=y"));
+        headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/html"));
+        strip_hop_by_hop(&mut headers);
+        assert!(headers.get(header::SET_COOKIE).is_none());
+        assert!(headers.get("set-cookie2").is_none());
+        assert!(headers.get(header::CONTENT_TYPE).is_some());
     }
 
     #[test]

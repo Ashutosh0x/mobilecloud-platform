@@ -77,7 +77,6 @@ import { validateHostname } from "./domain-validation.ts";
 
 const COOKIE = "mc_session";
 const WEEK = 7 * 24 * 3600 * 1000;
-const attempts = new Map<string, { n: number; reset: number }>();
 
 /** Port the realtime gateway listens on; advertised through `GET /api/health`. */
 function realtimePort(): number {
@@ -444,17 +443,19 @@ function record(ownerId: string | null, path: string, status: number, started: n
 // a rate-limit identity; apply an operation-wide budget and a target budget.
 function throttle(operation: string, target?: string, targetLimit = 12) {
   const now = Date.now();
-  for (const [key, row] of attempts) if (row.reset <= now) attempts.delete(key);
-  function consume(key: string, allowance: number) {
-    let row = attempts.get(key);
-    if (!row) {
-      if (attempts.size >= 2048) return false;
-      row = { n: 0, reset: now + 60_000 };
-      attempts.set(key, row);
-    }
-    return ++row.n <= allowance;
+  const db = openDb();
+  const consume = db.prepare(`
+    INSERT INTO auth_throttle (key, n, reset_at) VALUES (?, 1, ?)
+    ON CONFLICT(key) DO UPDATE SET
+      n = CASE WHEN auth_throttle.reset_at <= ? THEN 1 ELSE auth_throttle.n + 1 END,
+      reset_at = CASE WHEN auth_throttle.reset_at <= ? THEN excluded.reset_at ELSE auth_throttle.reset_at END
+    RETURNING n
+  `);
+  function allow(key: string, allowance: number) {
+    const row = consume.get(key, now + 60_000, now, now) as { n: number } | undefined;
+    return Number(row?.n ?? allowance + 1) <= allowance;
   }
-  if (!consume(operation, 240) || (target && !consume(`${operation}:${target}`, targetLimit))) {
+  if (!allow(operation, 240) || (target && !allow(`${operation}:${target}`, targetLimit))) {
     throw new RequestError(429, "Too many attempts");
   }
 }

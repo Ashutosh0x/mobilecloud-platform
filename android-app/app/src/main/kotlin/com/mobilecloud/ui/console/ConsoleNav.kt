@@ -30,7 +30,7 @@ data class NavItem(val href: String, val label: String, val icon: ImageVector)
 data class NavGroup(val label: String, val items: List<NavItem>)
 
 /**
- * The 4 console groups, ported verbatim from `components/Shell.tsx`.
+ * Console groups, including Network, using the same hrefs as the web sidebar.
  * Routes use the same hrefs so the Android nav matches the web paths 1:1.
  */
 val ConsoleGroups: List<NavGroup> = listOf(
@@ -62,6 +62,17 @@ val ConsoleGroups: List<NavGroup> = listOf(
         ),
     ),
     NavGroup(
+        "Network",
+        listOf(
+            NavItem("/dns", "DNS", Icons.Filled.Language),
+            NavItem("/regions", "Regions", Icons.Filled.Language),
+            NavItem("/cdn", "CDN", Icons.Filled.Storage),
+            NavItem("/fleet", "Fleet", Icons.Filled.Smartphone),
+            NavItem("/furlpay", "FurlPay", Icons.Filled.CreditCard),
+            NavItem("/compliance", "Compliance", Icons.Filled.Shield),
+        ),
+    ),
+    NavGroup(
         "Infrastructure",
         listOf(
             NavItem("/domains", "Domains", Icons.Filled.Language),
@@ -84,6 +95,10 @@ val ConsolePages: List<NavItem> = ConsoleGroups.flatMap { it.items }
 val GoShortcuts: Map<String, String> = mapOf(
     "o" to "/", "p" to "/projects", "d" to "/deployments", "a" to "/analytics",
     "f" to "/firewall", "l" to "/logs", "s" to "/settings", "b" to "/builds",
+    "n" to "/dns", "r" to "/regions", "c" to "/cdn", "m" to "/fleet", "y" to "/furlpay",
 )
+
+/** Phone bar: the first three project pages plus DNS. The rest stay under More. */
+val MobilePrimary: List<NavItem> = ConsoleGroups.first().items.take(3) + listOf(NavItem("/dns", "DNS", Icons.Filled.Language))
 
 fun navLabel(href: String): String = ConsolePages.firstOrNull { it.href == href }?.label ?: "Console"

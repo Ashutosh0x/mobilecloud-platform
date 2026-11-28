@@ -4,32 +4,22 @@
 
 ### **The Autonomous Smartphone Edge Cloud & Institutional Proof-of-Reserve Protocol**
 
-[![CI Status](https://img.shields.io/badge/CI-Passing-2ea44f?style=for-the-badge&logo=githubactions&logoColor=white)](.github/workflows/ci.yml)
-[![Tests](https://img.shields.io/badge/Tests-529%20Passed-brightgreen?style=for-the-badge&logo=checkmarx&logoColor=white)](#automated-test-matrix)
-[![Rust](https://img.shields.io/badge/Rust-1.100-dea584?style=for-the-badge&logo=rust&logoColor=white)](Cargo.toml)
-[![Android](https://img.shields.io/badge/Android-API%2030--35-3ddc84?style=for-the-badge&logo=android&logoColor=white)](android-app)
-[![Kotlin](https://img.shields.io/badge/Kotlin-2.0-7f52ff?style=for-the-badge&logo=kotlin&logoColor=white)](android-app)
+[![CI](https://img.shields.io/github/actions/workflow/status/Ashutosh0x/mobilecloud-platform/ci.yml?style=for-the-badge&logo=githubactions&logoColor=white&label=CI)](https://github.com/Ashutosh0x/mobilecloud-platform/actions/workflows/ci.yml)
+[![Docs](https://img.shields.io/badge/Docs-GitHub%20Pages-0066FF?style=for-the-badge&logo=github&logoColor=white)](docs/index.html)
+[![Rust](https://img.shields.io/badge/Rust-2021_edition-000000?style=for-the-badge&logo=rust&logoColor=white)](Cargo.toml)
+[![Kotlin](https://img.shields.io/badge/Kotlin-2.0.21-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white)](android-app)
+[![Android](https://img.shields.io/badge/Android-API%2030--35-3DDC84?style=for-the-badge&logo=android&logoColor=white)](android-app)
+[![TypeScript](https://img.shields.io/badge/TypeScript-5.9-3178C6?style=for-the-badge&logo=typescript&logoColor=white)](apps/web-dashboard)
+[![Node.js](https://img.shields.io/badge/Node.js-22-5FA04E?style=for-the-badge&logo=nodedotjs&logoColor=white)](apps/web-dashboard)
 [![Next.js](https://img.shields.io/badge/Next.js-15.5-000000?style=for-the-badge&logo=nextdotjs&logoColor=white)](apps/web-dashboard)
 [![React](https://img.shields.io/badge/React-19-61DAFB?style=for-the-badge&logo=react&logoColor=black)](apps/web-dashboard)
-[![Terminal](https://img.shields.io/badge/Terminal-Xterm.js%20WebGL%20%2B%20PTY%20%2B%20SSH-F80000?style=for-the-badge&logo=iterm2&logoColor=white)](docs/CLOUDSHELL.md)
-[![Real-Time Sync](https://img.shields.io/badge/Real--Time%20Sync-WebSocket%20%2B%20Outbox-0070f3?style=for-the-badge&logo=socketdotio&logoColor=white)](docs/REALTIME-SYNC.md)
-[![Auth](https://img.shields.io/badge/Auth-Passkeys%20%2B%20OAuth%202.1-00B4AB?style=for-the-badge&logoColor=white)](docs/AUTH.md)
-[![SSO](https://img.shields.io/badge/SSO-OIDC%20%2B%20SAML%20%2B%20SCIM-6E40C9?style=for-the-badge&logoColor=white)](docs/SSO.md)
-[![Edge](https://img.shields.io/badge/Edge-Cloudflare%20Tunnel%20%2B%20PWA-F38020?style=for-the-badge&logo=cloudflare&logoColor=white)](deploy/furlpay)
-[![CLI](https://img.shields.io/badge/CLI-mobilecloud-000000?style=for-the-badge&logo=rust&logoColor=white)](cli)
-[![SQLite](https://img.shields.io/badge/SQLite-WAL%20Outbox-003B57?style=for-the-badge&logo=sqlite&logoColor=white)](docs/REALTIME-SYNC.md)
-[![Stellar](https://img.shields.io/badge/Stellar-Protocol%2030-08b5e5?style=for-the-badge&logo=stellar&logoColor=white)](contracts/por-verifier)
-[![Ed25519](https://img.shields.io/badge/Ed25519-232F3E?style=for-the-badge&logo=gnubash&logoColor=white)](core-engine)
-[![Edge Tunnel](https://img.shields.io/badge/Edge_Tunnel-yamux_%2B_WSS-6E40C9?style=for-the-badge&logo=websocket&logoColor=white)](edge/mobilecloud-tunnel)
-[![Edge Shield](https://img.shields.io/badge/Edge_Shield-WAF_%2B_Rate_Limit-0A3069?style=for-the-badge&logo=shield&logoColor=white)](edge/mobilecloud-shield)
-[![Sovereign DNS](https://img.shields.io/badge/Sovereign_DNS-RFC_1035_Authority_%2B_GeoDNS-2ea44f?style=for-the-badge&logo=rust&logoColor=white)](dns-authority)
-[![Design System](https://img.shields.io/badge/Design_System-Phosphor_Icons_%2B_Tokens-7C4DFF?style=for-the-badge)](apps/web-dashboard/components/UiKit.tsx)
-[![GitHub](https://img.shields.io/badge/GitHub-Apps_%2B_Live_Builds-181717?style=for-the-badge&logo=github&logoColor=white)](docs/GITHUB-INTEGRATION.md)
-[![Subsystems](https://img.shields.io/badge/Health-Real_Subsystem_Probes-00C853?style=for-the-badge&logo=prometheus&logoColor=white)](docs/DEPLOYMENT.md)
+[![SQLite](https://img.shields.io/badge/SQLite-node:sqlite-003B57?style=for-the-badge&logo=sqlite&logoColor=white)](docs/REALTIME-SYNC.md)
+[![Edge Shield](https://img.shields.io/badge/Edge_Shield-crate_not_mounted-555555?style=for-the-badge&logo=shield&logoColor=white)](edge/mobilecloud-shield)
+[![Sovereign DNS](https://img.shields.io/badge/Sovereign_DNS-crate_not_the_console-555555?style=for-the-badge&logo=rust&logoColor=white)](dns-authority)
 
 <br/>
 
-**MobileCloud** is a platform that turns off-the-shelf Android smartphones into edge servers with an inbuilt tri-modal terminal gateway, and carries the FurlPay proof-of-reserve protocol: a deterministic reconciliation kernel, a Stellar Soroban verifier, and cryptographic attestation. *In this repository the Android app is the console client — it does not yet run the edge engine on the device (see the release-status table).*
+**MobileCloud** is a control plane with two clients — a Next.js console and an Android console — plus a Rust engine, a proof-of-reserve kernel, and several crates that are built and tested but not mounted in front of a listener. *The Android app does not run the edge engine on the device. Read the release-status table before the feature list.* The same record is the GitHub Pages site at [`docs/index.html`](docs/index.html).
 
 The web console and the Android app are two synchronized clients of one backend: one account, one data model, one durable event log, live both ways. The same account signs in on four surfaces — Android, the web console, the browser CloudShell, and the `mobilecloud` CLI — with passkeys, phone-approved QR login, and an independent, revocable session per client.
 
@@ -45,14 +35,14 @@ The web console and the Android app are two synchronized clients of one backend:
 
 | Claim | Status |
 | :--- | :--- |
-| Android APK | A **console client**. It does not run the Rust edge engine. |
+| Android APK | A **console client**. It signs in to the same API as the web console and includes the Network screens for stored records. It does not run the Rust edge engine, publish DNS, or enroll the phone in a mesh. |
 | Dashboard project deployments | **Opt-in dispatch.** Deploy, rollback and deployment lookup proxy to the core engine only when `MOBILECLOUD_BUILDER_URL` *and* `MOBILECLOUD_BUILDER_TOKEN` are both set, and the engine re-validates the project, the clone URL and the ref. Without them the request is refused with `403` and recorded as blocked. **Not done:** per-tenant isolation on the engine side. |
 | Functions runtime | **Two runtimes, both bounded.** The default is a `node:vm` context with no `require`, `process`, `fetch`, filesystem or timers, run synchronously under a 250 ms wall-clock timeout: it isolates globals, not the process, and is fail-closed in production unless `MOBILECLOUD_IN_PROCESS_RUNTIME=1`. The opt-in runner (`MOBILECLOUD_ISOLATED_RUNTIME=1`) executes the same handler in a **separate child process** with a hard V8 old-space ceiling and a parent kill backstop, so a runaway loop or a memory bomb can only take down the child. Nine hostile-code tests assert the server survives. It is process and resource isolation — **not** a filesystem or network jail. |
 | Workflow worker | **In-process.** A workflow stores an ordered step list that references your own functions; a run executes each step, threads its output into the next, and stops at the first failure. It inherits the functions-runtime gate and uses the same executor. |
 | Webhook delivery | **Working.** A delivery is queued in the same transaction as its event, signed with HMAC-SHA256, retried with capped exponential backoff up to 5 attempts, and recorded in a delivery log. Loopback and private targets are refused, and the request itself goes through the shared SSRF-safe client: the target is resolved, every address is checked against the private and reserved ranges, the connection is pinned to the validated address, and every redirect is re-validated. |
 | Local build preview | **Not sandboxed.** The preview runs in the plain app UID. Do not run untrusted repositories. |
 | Domain lifecycle | **Phase 1 implemented.** A domain carries three *independent* signals — DNS, TLS and origin health — and the lifecycle is derived from DNS alone, deliberately: a live domain with a down origin keeps a green lifecycle tone and a red health tone at the same time. The console detects the authoritative DNS provider by NS lookup against a curated public-suffix list, validates the hostname on the server with a mirrored client check, shows the exact records to add, and verifies them. **Not done:** the console never writes DNS for you, SSL is *recorded, not provisioned* (`ssl_status` stays `none` until a certificate authority is wired), the origin is not probed yet, and there is no multi-region propagation map. See [docs/DOMAINS.md](docs/DOMAINS.md). |
-| Console network records | **Stored on this server, not announced.** The Network pages save DNS zones and records, a routing preview (country match, highest weight, failover priority, or the lowest completed probe), region rows, cache rules, a fleet opt-in, ledger notes, and compliance reminders. Cost routing is refused because no transit bill is measured. A region stays "not probed" until its health URL is fetched through the SSRF-safe client. **Not done:** the console does not listen on port 53, does not publish records, does not apply a CDN, does not enroll a phone, and does not settle a payment. The `dns-authority` crate is a separate server and is unchanged by these pages. |
+| Console network records | **Stored on this server, not announced.** The web console and the Android app both save DNS zones and records, a routing preview (country match, highest weight, failover priority, or the lowest fresh probe), region rows, cache rules, a fleet opt-in, ledger notes, and compliance reminders. Cost routing is refused because no transit bill is measured. A probe older than five minutes is not a latency sample. A region stays "not probed" until its health URL is fetched through the SSRF-safe client. Deletes ask first. **Not done:** neither client listens on port 53, publishes records, applies a CDN, enrolls a phone, or settles a payment. The `dns-authority` crate is a separate server and is unchanged by these pages. |
 | Team roles and RBAC | **Implemented.** An `owner`/`member`/`viewer` matrix is enforced on every API mutation and in the team console: invite with a role, promote and demote with last-owner protection, remove a member. An unknown role fails closed. Resources are scoped by `owner_id` — one account per console, with no organisation membership tables. |
 | Spend caps | **Working.** Usage is metered per meter and a per-period cap (`MOBILECLOUD_QUOTA_<METER>`) rejects further function invocations and workflow runs with `429` once it is reached. There is still no payment provider, wallet, KYC, card vault or invoicing. |
 | GitHub integration | **Working.** An OAuth app installs on an account, its token is sealed at rest with AES-256-GCM under a master key in the database, webhooks are verified with a constant-time HMAC-SHA256 comparison and fail closed when no secret is configured, and a connected repository can be imported as a project. **Not done:** GitHub App manifest hosting, installation tokens for other users' repositories, and marketplace listings. |
@@ -60,7 +50,7 @@ The web console and the Android app are two synchronized clients of one backend:
 | Console design system | **Working.** One token set (brand `#0066FF`, cyan `#00D4FF`, green `#00C853`, orange `#FF6D00`, red `#FF1744`, purple `#7C4DFF`, gold `#FFD600`) drives both the dark and the light palette, every glyph is an official Phosphor icon, and the shared UI kit provides the sparkline, time-series, score ring, gauge, health banner and trend card. The Command Center dashboard renders only measured values; a figure that was not measured stays blank. |
 | Subsystem health | **Working.** `GET /api/health/subsystems` probes the database, the realtime gateway, the edge engine and the DNS authority over HTTP with a hard timeout and reports each one as healthy, degraded, down or *unconfigured*. An absent subsystem is never reported as a failure. |
 | Local build isolation | **Working.** Each local instance owns its Next.js output directory (`.next-operator`, `.next-demo`, `.next-production`), so a production build can never replace a running development server's assets. The operational scripts verify more than HTTP status: they fetch every `/_next/static` asset the dashboard references. |
-| Security audit | **Published.** [`docs/SECURITY-AUDIT-2026-11.md`](docs/SECURITY-AUDIT-2026-11.md) ranks 29 findings from P0 to P9 with file-level evidence, lists what was checked and found sound, and names the areas the pass did not cover. **One P0:** the deployment listener resolves which project to serve from the request's `Host` header and has no authentication layer. |
+| Security audit | **Published, and the older report is not the current tree.** [`docs/SECURITY-AUDIT-2026-11.md`](docs/SECURITY-AUDIT-2026-11.md) describes commit `8305cee` and still records an unauthenticated deployment listener. [`docs/WEB-ANDROID-AUDIT-2026-11.md`](docs/WEB-ANDROID-AUDIT-2026-11.md) is the web and Android register. In this tree the deployment listener requires a project token or the operator token. A single-project engine is anonymous only when `MOBILECLOUD_DEPLOYMENT_PUBLIC=1`. Preview responses drop `Set-Cookie`. The image route stays under `static/`. The edge-shield crate is still not mounted. |
 | Outbound requests to user-supplied URLs | **Working.** One shared SSRF-safe client resolves the target itself, refuses every private or reserved address (RFC 1918, loopback, link-local including the cloud metadata address, CGNAT, IPv6 ULA, IPv4-mapped IPv6, multicast, documentation ranges), pins the connection to the address it validated, follows redirects by hand and re-validates each hop, and caps the body and the time. It carries the webhook delivery and the OIDC back-channel logout. **Not yet carried:** the engine and DNS authority (operator-configured, not user-supplied) and the not-yet-built Radar fetcher and origin probe. |
 | Browser CloudShell | **Working.** Requires a running edge engine and a trusted gateway in front of it. |
 | SSH daemon | **Working.** Refuses a non-loopback bind unless an Ed25519 key is authorized. |
@@ -83,83 +73,49 @@ The web console and the Android app are two synchronized clients of one backend:
 
 ## Technology Stack
 
-### Languages & Runtime Engines
+Icons name a language or library that is in this repository. A grey badge is a crate or a script, not a system the console is running.
+
+### What the two clients run
 <p align="left">
   <img src="https://img.shields.io/badge/Rust-000000?style=for-the-badge&logo=rust&logoColor=white" alt="Rust" />
-  <img src="https://img.shields.io/badge/Kotlin-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white" alt="Kotlin" />
-  <img src="https://img.shields.io/badge/TypeScript-3178C6?style=for-the-badge&logo=typescript&logoColor=white" alt="TypeScript" />
-  <img src="https://img.shields.io/badge/Node.js%2022%2B-5FA04E?style=for-the-badge&logo=nodedotjs&logoColor=white" alt="Node.js" />
-  <img src="https://img.shields.io/badge/WebAssembly-654FF0?style=for-the-badge&logo=webassembly&logoColor=white" alt="Wasm" />
-  <img src="https://img.shields.io/badge/Bun-000000?style=for-the-badge&logo=bun&logoColor=white" alt="Bun" />
-  <img src="https://img.shields.io/badge/Python-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python" />
+  <img src="https://img.shields.io/badge/Kotlin_2.0.21-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white" alt="Kotlin" />
+  <img src="https://img.shields.io/badge/Jetpack_Compose-4285F4?style=for-the-badge&logo=jetpackcompose&logoColor=white" alt="Jetpack Compose" />
+  <img src="https://img.shields.io/badge/TypeScript_5.9-3178C6?style=for-the-badge&logo=typescript&logoColor=white" alt="TypeScript" />
+  <img src="https://img.shields.io/badge/Node.js_22-5FA04E?style=for-the-badge&logo=nodedotjs&logoColor=white" alt="Node.js" />
+  <img src="https://img.shields.io/badge/Next.js_15.5-000000?style=for-the-badge&logo=nextdotjs&logoColor=white" alt="Next.js" />
+  <img src="https://img.shields.io/badge/React_19-61DAFB?style=for-the-badge&logo=react&logoColor=black" alt="React" />
+  <img src="https://img.shields.io/badge/SQLite-003B57?style=for-the-badge&logo=sqlite&logoColor=white" alt="SQLite" />
+  <img src="https://img.shields.io/badge/WebSocket-010101?style=for-the-badge&logo=socketdotio&logoColor=white" alt="WebSocket" />
+  <img src="https://img.shields.io/badge/Phosphor_Icons-7C4DFF?style=for-the-badge" alt="Phosphor icons" />
 </p>
 
-### Frontend & Mobile Applications
+### Identity that the console implements
 <p align="left">
-  <img src="https://img.shields.io/badge/Android%20Compose-4285F4?style=for-the-badge&logo=jetpackcompose&logoColor=white" alt="Jetpack Compose" />
-  <img src="https://img.shields.io/badge/Next.js%2015-000000?style=for-the-badge&logo=nextdotjs&logoColor=white" alt="Next.js" />
-  <img src="https://img.shields.io/badge/React%2019-61DAFB?style=for-the-badge&logo=react&logoColor=black" alt="React" />
-  <img src="https://img.shields.io/badge/Vite-646CFF?style=for-the-badge&logo=vite&logoColor=white" alt="Vite" />
-  <img src="https://img.shields.io/badge/Xterm.js%20WebGL-F80000?style=for-the-badge&logo=iterm2&logoColor=white" alt="Xterm.js" />
+  <img src="https://img.shields.io/badge/WebAuthn_passkeys-00B4AB?style=for-the-badge" alt="WebAuthn passkeys" />
+  <img src="https://img.shields.io/badge/Credential_Manager-3DDC84?style=for-the-badge&logo=android&logoColor=white" alt="Android Credential Manager" />
+  <img src="https://img.shields.io/badge/OIDC_%2B_PKCE-EB5424?style=for-the-badge&logo=openid&logoColor=white" alt="OpenID Connect and PKCE" />
+  <img src="https://img.shields.io/badge/SAML_2.0-6E40C9?style=for-the-badge" alt="SAML 2.0" />
+  <img src="https://img.shields.io/badge/SCIM_2.0-6E40C9?style=for-the-badge" alt="SCIM 2.0" />
+  <img src="https://img.shields.io/badge/Session_%2B_CSRF-003B57?style=for-the-badge&logo=sqlite&logoColor=white" alt="Session and CSRF" />
 </p>
 
-### Terminal & PTY Subsystem
+### Engine crates in the workspace
 <p align="left">
-  <img src="https://img.shields.io/badge/JNI%20forkpty-00599C?style=for-the-badge&logo=android&logoColor=white" alt="JNI forkpty" />
-  <img src="https://img.shields.io/badge/tmux%20Multiplexing-1BB91F?style=for-the-badge&logo=tmux&logoColor=white" alt="tmux" />
-  <img src="https://img.shields.io/badge/russh%20SSH%20Ed25519-0070F3?style=for-the-badge&logo=openssh&logoColor=white" alt="russh SSH" />
-  <img src="https://img.shields.io/badge/portable--pty-0A3069?style=for-the-badge&logo=rust&logoColor=white" alt="portable-pty" />
-  <img src="https://img.shields.io/badge/TrueColor%20%2B%20AltScreen-D00000?style=for-the-badge&logo=gnubash&logoColor=white" alt="VT/xterm emulation" />
+  <img src="https://img.shields.io/badge/Tokio-000000?style=for-the-badge&logo=rust&logoColor=white" alt="Tokio" />
+  <img src="https://img.shields.io/badge/Axum-000000?style=for-the-badge&logo=rust&logoColor=white" alt="Axum" />
+  <img src="https://img.shields.io/badge/Ed25519-232F3E?style=for-the-badge&logo=letsencrypt&logoColor=white" alt="Ed25519" />
+  <img src="https://img.shields.io/badge/russh-000000?style=for-the-badge&logo=rust&logoColor=white" alt="russh" />
+  <img src="https://img.shields.io/badge/Stellar_Soroban_testnet-08B5E5?style=for-the-badge&logo=stellar&logoColor=white" alt="Stellar Soroban on testnet" />
+  <img src="https://img.shields.io/badge/WebAssembly_contract-654FF0?style=for-the-badge&logo=webassembly&logoColor=white" alt="Contract WebAssembly" />
 </p>
 
-### Real-Time Synchronization & Data Plane
+### Present in the tree, not what the console is serving
 <p align="left">
-  <img src="https://img.shields.io/badge/WebSocket%20RFC%206455-0070F3?style=for-the-badge&logo=socketdotio&logoColor=white" alt="WebSocket" />
-  <img src="https://img.shields.io/badge/SQLite%20WAL%20Outbox-003B57?style=for-the-badge&logo=sqlite&logoColor=white" alt="SQLite" />
-  <img src="https://img.shields.io/badge/Transactional%20Outbox-2EA44F?style=for-the-badge&logo=serverfault&logoColor=white" alt="Transactional Outbox" />
-  <img src="https://img.shields.io/badge/Cursor%20Sync-8B5CF6?style=for-the-badge&logo=clockify&logoColor=white" alt="Cursor Sync" />
-  <img src="https://img.shields.io/badge/Kotlin%20Coroutines%20%26%20StateFlow-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white" alt="Coroutines" />
-  <img src="https://img.shields.io/badge/WorkManager-3DDC84?style=for-the-badge&logo=android&logoColor=white" alt="WorkManager" />
-</p>
-
-### Authentication & Identity
-<p align="left">
-  <img src="https://img.shields.io/badge/WebAuthn%20L3-Passkeys-00B4AB?style=for-the-badge" alt="WebAuthn passkeys" />
-  <img src="https://img.shields.io/badge/Android%20Credential%20Manager-3DDC84?style=for-the-badge&logo=android&logoColor=white" alt="Credential Manager" />
-  <img src="https://img.shields.io/badge/OAuth%202.1%20%2B%20PKCE-000000?style=for-the-badge" alt="OAuth 2.1 and PKCE" />
-  <img src="https://img.shields.io/badge/RFC%208628-Device%20Grant-6E40C9?style=for-the-badge" alt="RFC 8628" />
-  <img src="https://img.shields.io/badge/Session%20%2B%20CSRF-SQLite-003B57?style=for-the-badge&logo=sqlite&logoColor=white" alt="Sessions" />
-  <img src="https://img.shields.io/badge/mobilecloud%20CLI-Rust-000000?style=for-the-badge&logo=rust&logoColor=white" alt="MobileCloud CLI" />
-</p>
-
-### Blockchain, Smart Contracts & Financial Cryptography
-<p align="left">
-  <img src="https://img.shields.io/badge/Stellar%20Soroban-08B5E5?style=for-the-badge&logo=stellar&logoColor=white" alt="Stellar Soroban" />
-  <img src="https://img.shields.io/badge/Solana-14F195?style=for-the-badge&logo=solana&logoColor=black" alt="Solana" />
-  <img src="https://img.shields.io/badge/Ed25519-232F3E?style=for-the-badge&logo=gnubash&logoColor=white" alt="Ed25519" />
-  <img src="https://img.shields.io/badge/RFC%208785%20Canonical%20JSON-5C2D91?style=for-the-badge&logo=json&logoColor=white" alt="RFC 8785" />
-  <img src="https://img.shields.io/badge/ISO%2020022%20XMLDSig-FF6F00?style=for-the-badge&logo=xml&logoColor=white" alt="ISO 20022" />
-  <img src="https://img.shields.io/badge/Acurast%20TEE-6366F1?style=for-the-badge&logo=shield&logoColor=white" alt="Acurast TEE" />
-</p>
-
-### Infrastructure, Networking & Security
-<p align="left">
-  <img src="https://img.shields.io/badge/ARM64-0091BD?style=for-the-badge&logo=arm&logoColor=white" alt="ARM64" />
-  <img src="https://img.shields.io/badge/BiometricPrompt%20Keymaster-4285F4?style=for-the-badge&logo=google&logoColor=white" alt="Biometrics" />
-  <img src="https://img.shields.io/badge/Brotli%20%26%20Zstd-00599C?style=for-the-badge&logo=databricks&logoColor=white" alt="Compression" />
-  <img src="https://img.shields.io/badge/libvips-A066CB?style=for-the-badge&logo=vips&logoColor=white" alt="libvips" />
-  <img src="https://img.shields.io/badge/Zero--Trust%20Ingress-34495E?style=for-the-badge&logo=cloudflare&logoColor=white" alt="Zero-trust ingress" />
-</p>
-
-### Sovereign DNS & Edge Authority
-<p align="left">
-  <img src="https://img.shields.io/badge/RFC%201035-Authoritative%20DNS-00599C?style=for-the-badge&logo=rust&logoColor=white" alt="RFC 1035 authoritative DNS" />
-  <img src="https://img.shields.io/badge/DNS-UDP%20%26%20TCP%20%3A53-1E90FF?style=for-the-badge&logo=gnubash&logoColor=white" alt="DNS over UDP and TCP :53" />
-  <img src="https://img.shields.io/badge/GeoDNS-Edge%20PoP%20Selection-2EA44F?style=for-the-badge&logo=openstreetmap&logoColor=white" alt="GeoDNS edge PoP selection" />
-  <img src="https://img.shields.io/badge/RFC%203596%20%C2%B7%202782%20%C2%B7%206844-AAAA%20%C2%B7%20SRV%20%C2%B7%20CAA-6E40C9?style=for-the-badge" alt="RFC 3596, RFC 2782, RFC 6844" />
-  <img src="https://img.shields.io/badge/axum-0.7%20Management%20API-000000?style=for-the-badge&logo=rust&logoColor=white" alt="axum management API" />
-  <img src="https://img.shields.io/badge/Tokio-Async%20Runtime-0A3069?style=for-the-badge&logo=rust&logoColor=white" alt="Tokio async runtime" />
-  <img src="https://img.shields.io/badge/Prometheus-%2Fmetrics-E6522C?style=for-the-badge&logo=prometheus&logoColor=white" alt="Prometheus metrics" />
+  <img src="https://img.shields.io/badge/dns--authority_not_the_console-555555?style=for-the-badge&logo=rust&logoColor=white" alt="DNS authority crate, not the console" />
+  <img src="https://img.shields.io/badge/edge_shield_not_mounted-555555?style=for-the-badge&logo=shield&logoColor=white" alt="Edge shield crate, not mounted" />
+  <img src="https://img.shields.io/badge/Vite_browser_shell-646CFF?style=for-the-badge&logo=vite&logoColor=white" alt="Vite browser shell" />
+  <img src="https://img.shields.io/badge/Python_audit_script-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python audit script" />
+  <img src="https://img.shields.io/badge/trading--engine_paper_only-555555?style=for-the-badge&logo=solana&logoColor=white" alt="Trading engine is paper only" />
 </p>
 
 ---
@@ -617,7 +573,7 @@ k6 run -e TARGET=https://your.edge.host benchmarks/k6-load-test.js
 | **`mobilecloud-cli`** | 8 tests | PKCE S256 against the RFC 7636 test vector, query decoding, UTC timestamp and relative-time formatting, table truncation, server-URL validation (HTTPS only except loopback, no credentials/path/query), and a credentials-file round trip with the profile lifecycle. |
 | **`web-cloudshell`** | `tsc --noEmit` + `vite build` | Type-checked and bundled; the WebGL Xterm.js client, files panel, and preview picker are verified by a passing build, not by an automated suite. |
 
-**529 tests** in total (Rust default members `242` + `por-verifier` `25` + dashboard `258` + `por-xdr-toolkit` `4`).
+The rows below are the last recorded matrix in this file, not a live counter. Re-run the commands before treating a count as current. The previous arithmetic in this section was Rust default members `242` + `por-verifier` `25` + dashboard `258` + `por-xdr-toolkit` `4`.
 
 ```bash
 # Rust workspace (default members)
@@ -778,7 +734,9 @@ The manifest seals the 26 regression snapshots, the contract sources, the crate 
 | [AUTH.md](docs/AUTH.md) | Unified authentication: passkey ceremonies, Login with MobileCloud, CLI device and PKCE grants, session scopes, refresh rotation, audit and login risk |
 | [ORIGINS.md](docs/ORIGINS.md) | Trusted origins and relying party IDs: the exact origin allowlist, WebAuthn RP IDs, reverse proxies, tunnels and troubleshooting |
 | [GAP-AUDIT-2026-11.md](docs/GAP-AUDIT-2026-11.md) | The P1–P22 gap audit and what was closed in code, in documentation, and what still needs a credential, a device, an audit firm or a decision |
-| [SECURITY-AUDIT-2026-11.md](docs/SECURITY-AUDIT-2026-11.md) | The security audit: findings ranked P0–P9 with file-level evidence, what was checked and found sound, and the areas this pass did not cover |
+| [index.html](docs/index.html) | The GitHub Pages handbook: the same release status, stack, and document index, published from the `docs/` folder |
+| [WEB-ANDROID-AUDIT-2026-11.md](docs/WEB-ANDROID-AUDIT-2026-11.md) | Web console and Android findings, P0–P9, with what this tree fixed and what GitHub `main` still has open |
+| [SECURITY-AUDIT-2026-11.md](docs/SECURITY-AUDIT-2026-11.md) | The security audit at commit `8305cee`: findings ranked P0–P9. It is not the status of the current tree |
 | [SSO.md](docs/SSO.md) | Custom SSO provider: OIDC discovery and PKCE, signed ID tokens and JWKS, SAML 2.0 IdP, SCIM 2.0 provisioning, single logout, client administration |
 | [IDENTITY-ARCHITECTURE.md](docs/IDENTITY-ARCHITECTURE.md) | Identity-provider boundary, components, client roles and current-vs-planned status |
 | [OIDC-PROVIDER.md](docs/OIDC-PROVIDER.md) | Discovery, authorization/token/userinfo/introspection/revocation/logout, clients and consent |
@@ -818,7 +776,7 @@ The manifest seals the 26 regression snapshots, the contract sources, the crate 
 
 **MobileCloud & FurlPay** — one account, one data model, one durable event log.
 
-[![CI Status](https://img.shields.io/badge/CI-Passing-2ea44f?style=for-the-badge&logo=githubactions&logoColor=white)](.github/workflows/ci.yml)
-[![Tests](https://img.shields.io/badge/Tests-422%20Passed-brightgreen?style=for-the-badge&logo=checkmarx&logoColor=white)](#automated-test-matrix)
+[![CI](https://img.shields.io/github/actions/workflow/status/Ashutosh0x/mobilecloud-platform/ci.yml?style=for-the-badge&logo=githubactions&logoColor=white&label=CI)](https://github.com/Ashutosh0x/mobilecloud-platform/actions/workflows/ci.yml)
+[![Docs](https://img.shields.io/badge/Docs-GitHub%20Pages-0066FF?style=for-the-badge&logo=github&logoColor=white)](docs/index.html)
 
 </div>

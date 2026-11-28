@@ -68,7 +68,7 @@ fun ProofOfReserveScreen() {
                 }
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "This console ships no local reconciliation daemon. Reserve figures below are examples, not verified evidence.",
+                    "No attestation is loaded on this screen. Nothing below is a reserve figure.",
                     color = Aurora.TextMid, fontSize = 11.5.sp, lineHeight = 16.sp,
                 )
             }
@@ -103,79 +103,6 @@ fun ProofOfReserveScreen() {
             }
         }
 
-        Spacer(Modifier.height(13.dp))
-
-        // ---- Specimen balance sheet: Source A ----
-        GlowCard(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(16.dp)) {
-                SectionLabel("SPECIMEN BALANCE SHEET — ILLUSTRATIVE ONLY (NOT AUDITED)")
-                Spacer(Modifier.height(10.dp))
-                Text("SOURCE A: ON-CHAIN TOKEN SUPPLY (specimen)", color = Aurora.TextFaint, fontSize = 10.sp, fontFamily = AppFonts.Mono)
-                Spacer(Modifier.height(6.dp))
-                KVRow("Solana SPL (Backpack)", "450,000.00 ANT")
-                KVRow("Robinhood Chain (L2)", "120,000.00 ANT")
-                KVRow("Base L2 (Coinbase)", "60,000.00 ANT")
-                KVRow("BNB Chain (bStocks)", "47,108.43 ANT")
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 8.dp)
-                        .height(1.dp)
-                        .background(Aurora.Divider)
-                )
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("Total On-Chain Liabilities:", color = Aurora.TextMid, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                    Text("677,108.43 ANT", color = Aurora.TextHi, fontSize = 14.sp, fontWeight = FontWeight.Bold, fontFamily = AppFonts.Mono)
-                }
-            }
-        }
-
-        Spacer(Modifier.height(13.dp))
-
-        // ---- Source B (custody, from the blueprint's PoR screen) ----
-        GlowCard(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(16.dp)) {
-                Text("SOURCE B: RESERVES / CUSTODY (specimen)", color = Aurora.TextFaint, fontSize = 10.sp, fontFamily = AppFonts.Mono)
-                Spacer(Modifier.height(6.dp))
-                KVRow("DTC Settled Common Stock", "650,000.00 shares")
-                KVRow("NSCC Cash in Transit (T+1)", "\$2,365,000.00")
-                KVRow("Effective Transit Shares (@ \$83)", "28,500.00 shares")
-                KVRow("Rehypothecated / Lent Shares", "0.00 shares", valueColor = Aurora.GlowGreen)
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 8.dp)
-                        .height(1.dp)
-                        .background(Aurora.Divider)
-                )
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("Net Verifiable Backing:", color = Aurora.TextMid, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                    Text("678,500.00 shares", color = Aurora.TextHi, fontSize = 14.sp, fontWeight = FontWeight.Bold, fontFamily = AppFonts.Mono)
-                }
-            }
-        }
-
-        Spacer(Modifier.height(13.dp))
-
-        // ---- Stellar Soroban attestation (specimen) ----
-        GlowCard(Modifier.fillMaxWidth(), glow = Aurora.Purple.copy(alpha = 0.5f)) {
-            Column(Modifier.padding(16.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconBadge(Icons.Filled.Inventory2, Aurora.Purple, size = 28.dp, iconSize = 15.dp)
-                    Spacer(Modifier.width(8.dp))
-                    SectionLabel("STELLAR SOROBAN ON-CHAIN ATTESTATION", color = Aurora.TextMid)
-                }
-                Spacer(Modifier.height(10.dp))
-                KVRow("Ledger Sequence", "#51,920,418 · committed 42s ago")
-                KVRow("Canonical Digest", "0x8f2a…c014 (RFC 8785)")
-                KVRow("Quorum Proof", "4-of-5 Acurast TEE signatures")
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    "SPECIMEN — no contract is referenced by this build; the attestation record above shows the format institutional verifiers will consume once the evidence chain is connected.",
-                    color = Aurora.TextFaint, fontSize = 10.sp, lineHeight = 14.sp,
-                )
-            }
-        }
     }
 }
 
