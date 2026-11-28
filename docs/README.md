@@ -1,21 +1,49 @@
-# MobileCloud documentation
+# MobileCloud
 
-MobileCloud is a control plane with two clients and several Rust programs that are not those clients.
+A web console and an Android console share one SQLite account. The Rust engine, the DNS server, and the edge-shield crate are separate programs in the same repository. Opening a screen does not start those programs.
 
-| Piece | Where it lives | What it is |
-| :--- | :--- | :--- |
-| Web console | `apps/web-dashboard` | Next.js 15.5 account console. SQLite is the database. |
-| Android console | `android-app` | The same API on a phone. It does not run the Rust engine. |
-| Core engine | `core-engine` | Operator API and a separate deployment listener. |
-| CLI | `cli` | `mobilecloud` login, devices, and sessions. |
-| Proof of reserve | `por-kernel`, `contracts/por-verifier` | Reconciliation math and a Soroban verifier exercised on Stellar testnet. |
-| DNS authority | `dns-authority` | A separate DNS server. The console does not start it. |
-| Edge shield | `edge/mobilecloud-shield` | A Tower layer that is not mounted on a listener. |
-| Edge tunnel | `edge/mobilecloud-tunnel` | A reverse tunnel. It is not the console firewall. |
-| Fleet mesh | `fleet-mesh` | Enrollment and heartbeats. No phone mesh is carrying traffic. |
-| Trading engine | `trading-engine` | Paper routing. Not live execution. |
-| FurlPay | separate product | An OIDC relying party in `integrations/furlpay`. SSO does not authorize a payment. |
+![MobileCloud](https://github.com/Ashutosh0x/mobilecloud-platform/raw/main/assets/mobilecloud_concept.jpg)
 
-Start with [getting-started/INSTALLATION.md](getting-started/INSTALLATION.md). The public site is [index.html](index.html).
+The web app is `apps/web-dashboard` (Next.js 15.5, React 19, Node 22). The phone app is `android-app` (Kotlin 2.0.21, Jetpack Compose, API 30–35). Both call the same HTTP API. A viewer cannot write DNS, regions, cache, fleet, the ledger, or compliance. Public signup is off.
 
-Historical audits stay where they are. They describe the commit named in each file, not automatically the current tree.
+FurlPay is a separate product. This repository can be its OpenID provider when that is configured. A MobileCloud session does not authorize a payment, a transfer, a withdrawal, a wallet signature, or an agent spend.
+
+## What is running
+
+| Piece | Status |
+| :--- | :--- |
+| Web console and Android console | Implemented. They edit the same stored records. |
+| Network pages | SQLite only. No port 53, no public DNS, no CDN, no phone mesh, no settlement. |
+| Deployment listener | Requires a project token or the operator token. Anonymous only when `MOBILECLOUD_DEPLOYMENT_PUBLIC=1`. This is on `main`. |
+| Preview and images | `Set-Cookie` is stripped. Image paths must stay under `static/`. |
+| Edge shield | The crate is not mounted. |
+| DNS authority | A separate server. The console does not start it. |
+| Proof of reserve | Unverified unless signer keys are configured and the quorum checks. Not a custody attestation. The contract evidence is Stellar testnet. |
+| Trading engine | Paper only. |
+| CloudShell API | Fixed commands: help, whoami, projects, deployments, metrics, zones. Not a host shell. |
+
+## Setup
+
+Node.js 22 or newer. From `apps/web-dashboard`:
+
+```powershell
+npm ci
+$env:MOBILECLOUD_BOOTSTRAP_PASSWORD = "replace-with-12-or-more-chars"
+npm run dev
+```
+
+Open `http://localhost:3210`. The gateway is on port 3211. The database is `apps/web-dashboard/data/mobilecloud.db` unless `MOBILECLOUD_DB` is set. Remove the bootstrap password from the environment after the account exists.
+
+Continue with [installation](getting-started/INSTALLATION.md), [Windows](getting-started/WINDOWS-SETUP.md), [macOS](getting-started/MACOS-SETUP.md), [Linux](getting-started/LINUX-SETUP.md), [troubleshooting](getting-started/TROUBLESHOOTING.md), [environment variables](development/ENVIRONMENT-VARIABLES.md), and the [CLI](cli/COMMAND-REFERENCE.md).
+
+## Stack
+
+The clients use Rust, Kotlin 2.0.21, Jetpack Compose, TypeScript 5.9, Node.js 22, Next.js 15.5, React 19, and SQLite.
+
+These are in the repository and are not what those screens are serving: `dns-authority`, `mobilecloud-shield` (not mounted), the Soroban contract on Stellar testnet, and the paper trading engine.
+
+## Security
+
+[SECURITY-AUDIT-2026-11.md](SECURITY-AUDIT-2026-11.md) describes commit `8305cee`. In that commit the deployment listener had no auth layer. Current `main` requires a token unless the operator sets `MOBILECLOUD_DEPLOYMENT_PUBLIC=1`. [WEB-ANDROID-AUDIT-2026-11.md](WEB-ANDROID-AUDIT-2026-11.md) is the web and Android register. The shield crate is still not mounted. `api.ts` is still one handler. Health probes use the SSRF-safe client.
+
+Figures on the product screens come from the database, the operating system, or a probe. This page does not add any.
