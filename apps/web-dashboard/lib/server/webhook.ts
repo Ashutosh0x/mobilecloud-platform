@@ -3,6 +3,7 @@ import { isIP } from "node:net";
 import type { DatabaseSync } from "node:sqlite";
 import { newId } from "./db.ts";
 import { record as recordUsage } from "./metering.ts";
+import { safeRequest, type ResolvedAddress, type Transport } from "./ssrf.ts";
 
 /**
  * Outbound webhook delivery.
@@ -102,15 +103,26 @@ export type DeliveryAttempt = {
 
 export async function deliverPending(
   db: DatabaseSync,
-  options: { limit?: number; now?: number; fetchImpl?: typeof fetch } = {},
+  options: { limit?: number; now?: number; fetchImpl?: typeof fetch; resolve?: (hostname: string) => Promise<ResolvedAddress[]> } = {},
 ): Promise<DeliveryAttempt[]> {
   const now = options.now ?? Date.now();
   const limit = Math.max(1, Math.min(100, options.limit ?? 20));
-  const doFetch = options.fetchImpl ?? fetch;
   const rows = db.prepare(
     `SELECT id, owner_id, webhook_id, event_id, event_type, payload, status, attempts, response_status, last_error, next_attempt_at
      FROM webhook_deliveries WHERE status = 'pending' AND next_attempt_at <= ? ORDER BY next_attempt_at ASC LIMIT ?`,
   ).all(now, limit) as DeliveryRow[];
+
+  // The request itself goes through the shared SSRF-safe client: it resolves
+  // the target, refuses a private or reserved address, pins the connection to
+  // the address it validated and re-validates every redirect. The hostname
+  // check below is the fast path that keeps an obviously private target from
+  // being queued at all.
+  const transport: Transport | undefined = options.fetchImpl
+    ? async (url, _addresses, init) => {
+        const response = await options.fetchImpl!(url.toString(), init);
+        return { status: response.status, headers: response.headers, body: "" };
+      }
+    : undefined;
 
   const attempts: DeliveryAttempt[] = [];
   for (const row of rows) {
@@ -128,7 +140,7 @@ export async function deliverPending(
     }
     const timestamp = Math.floor(now / 1000);
     try {
-      const response = await doFetch(hook.url, {
+      const response = await safeRequest(hook.url, {
         method: "POST",
         headers: {
           "content-type": "application/json",
@@ -139,7 +151,11 @@ export async function deliverPending(
           "x-mobilecloud-signature": `sha256=${signature(hook.secret, timestamp, row.payload)}`,
         },
         body: row.payload,
-        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      }, {
+        transport,
+        resolve: options.resolve,
+        allowPrivate: process.env.MOBILECLOUD_WEBHOOK_ALLOW_PRIVATE === "1",
+        timeoutMs: REQUEST_TIMEOUT_MS,
       });
       if (response.status >= 200 && response.status < 300) {
         finalize(db, row, "delivered", response.status, null, now);

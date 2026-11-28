@@ -55,6 +55,7 @@ on testnet on 2026-11-21 — including live rejections of six attack classes.
 | [DOMAINS.md](DOMAINS.md) | Honest status ledger for the domain configuration lifecycle: what is implemented per phase, what is not, and how to verify it |
 | [AUTH.md](AUTH.md) | Unified authentication: passkeys, Login with MobileCloud, CLI device and PKCE grants, scoped sessions, refresh rotation, audit and login risk |
 | [ORIGINS.md](ORIGINS.md) | Trusted origins, relying party IDs and reverse proxies: the origin allowlist, WebAuthn RP IDs, tunnels and troubleshooting |
+| [GAP-AUDIT-2026-11.md](GAP-AUDIT-2026-11.md) | The P1–P22 gap audit and its closure status: what was fixed in code, what needs a credential, a device or a decision |
 | [SSO.md](SSO.md) | Custom SSO provider: OIDC discovery and PKCE, ID tokens and JWKS, SAML 2.0 IdP, SCIM 2.0 provisioning, single logout, client administration |
 | [IDENTITY-ARCHITECTURE.md](IDENTITY-ARCHITECTURE.md) | Identity-provider boundary, components, client roles and planned work |
 | [OIDC-PROVIDER.md](OIDC-PROVIDER.md) | OIDC endpoints, flows, claims, clients and consent |

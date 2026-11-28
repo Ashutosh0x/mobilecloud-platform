@@ -1,6 +1,7 @@
 import { createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, sign as cryptoSign } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { newId, tokenHash } from "./db.ts";
+import { safeRequest } from "./ssrf.ts";
 import type { OAuthClient } from "./oauth.ts";
 import type { User } from "../types.ts";
 
@@ -303,14 +304,15 @@ export function decodeJwtPayload(token: string): Record<string, unknown> | null 
 export async function deliverBackchannelLogout(client: OAuthClient, logoutToken: string): Promise<boolean> {
   if (!client.backchannelLogoutUri) return false;
   try {
-    const response = await fetch(client.backchannelLogoutUri, {
+    // The back-channel URI is registered by the client, so it is a
+    // user-supplied address: it goes through the SSRF-safe client, which
+    // refuses a private or reserved target and validates every redirect.
+    const response = await safeRequest(client.backchannelLogoutUri, {
       method: "POST",
       headers: { "content-type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({ logout_token: logoutToken }).toString(),
-      signal: AbortSignal.timeout(2000),
-      redirect: "error",
-    });
-    return response.ok;
+    }, { timeoutMs: 2000, maxRedirects: 0 });
+    return response.status >= 200 && response.status < 300;
   } catch {
     return false;
   }
