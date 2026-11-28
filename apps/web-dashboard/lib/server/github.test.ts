@@ -50,10 +50,13 @@ test("a sealed token opens again and a tampered one does not", () => {
   assert.notEqual(sealed, "gho_secret_token");
   assert.equal(openSecret(db, sealed), "gho_secret_token");
   const parts = sealed.split(".");
-  // Flip the last ciphertext character to one it definitely is not, so the
-  // tamper always changes the bytes (appending a fixed "AA" could be a no-op).
-  const last = parts[2].slice(-1);
-  parts[2] = `${parts[2].slice(0, -1)}${last === "A" ? "B" : "A"}`;
+  // Flip the *first* ciphertext character to one it definitely is not. The
+  // first character of a base64url group always carries six significant bits,
+  // so the change always alters the decoded bytes. The last character of a
+  // group may differ only in its padding bits, which would leave the
+  // ciphertext identical and the tamper a no-op.
+  const first = parts[2][0];
+  parts[2] = `${first === "A" ? "B" : "A"}${parts[2].slice(1)}`;
   assert.equal(openSecret(db, parts.join(".")), null);
   db.close();
 });
