@@ -13,7 +13,13 @@ import com.mobilecloud.ui.console.pages.FirewallPage
 import com.mobilecloud.ui.console.pages.FunctionsPage
 import com.mobilecloud.ui.console.pages.LogsPage
 import com.mobilecloud.ui.console.pages.MonitoringPage
+import com.mobilecloud.ui.console.pages.CdnPage
+import com.mobilecloud.ui.console.pages.CompliancePage
+import com.mobilecloud.ui.console.pages.DnsPage
+import com.mobilecloud.ui.console.pages.FleetPage
+import com.mobilecloud.ui.console.pages.FurlPayPage
 import com.mobilecloud.ui.console.pages.NodeConsolePage
+import com.mobilecloud.ui.console.pages.RegionsPage
 import com.mobilecloud.ui.console.pages.ObservabilityPage
 import com.mobilecloud.ui.console.pages.OverviewPage
 import com.mobilecloud.ui.console.pages.ProjectsPage
@@ -43,6 +49,12 @@ fun ConsoleRoutes(store: ConsoleStore, route: String, onNavigate: (String) -> Un
         "/firewall" -> FirewallPage(store)
         "/device" -> DevicePage(store)
         "/settings" -> SettingsPage(store)
+        "/dns" -> DnsPage(store)
+        "/regions" -> RegionsPage(store)
+        "/cdn" -> CdnPage(store)
+        "/fleet" -> FleetPage(store)
+        "/furlpay" -> FurlPayPage(store)
+        "/compliance" -> CompliancePage(store)
         "/domains" -> DomainsPage(store)
         "/storage" -> StoragePage(store)
         "/databases" -> DatabasesPage(store)

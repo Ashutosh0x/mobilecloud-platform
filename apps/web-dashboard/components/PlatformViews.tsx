@@ -304,8 +304,11 @@ export function ProofOfReserveView() {
         </div>
       </header>
       <article className="panel">
-        <div className={`sub ${por.verified ? "" : "notice"}`}>{por.status} · {por.reason}</div>
+        <div className={`sub ${por.verified ? "" : "notice"}`}>{por.verified ? "verified" : "not verified by this console"} · {por.reason}</div>
       </article>
+      {attestation && !por.verified && (
+        <p className="banner bad">This console did not verify these signatures. The figures below are the stored payload, not a checked reserve.</p>
+      )}
       {attestation && (
         <>
           <section className="stats">
@@ -322,7 +325,7 @@ export function ProofOfReserveView() {
           </article>
           <article className="panel">
             <div className="list-row"><div className="name">Digest</div><div className="sub">{attestation.digest ?? "not provided"}</div></div>
-            <div className="list-row"><div className="name">Quorum</div><div className="sub">{attestation.quorum ?? "not provided"}</div></div>
+            <div className="list-row"><div className="name">Quorum</div><div className="sub">{attestation.quorum ?? "not provided"}{attestation.quorum?.startsWith("verified:") ? " — checked by this console" : ""}</div></div>
             <div className="list-row"><div className="name">Observed</div><div className="sub"><ClientTime ts={attestation.observedAt} /></div></div>
             <div className="list-row"><div className="name">Recorded</div><div className="sub"><ClientTime ts={attestation.recordedAt} /></div></div>
           </article>

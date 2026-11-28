@@ -348,7 +348,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
       </main>
 
       <nav className="bottom-nav" aria-label="Primary">
-        {GROUPS[0].items.map((item) => (
+        {[...GROUPS[0].items.slice(0, 3), { href: "/dns", label: "DNS", icon: "globe" }].map((item) => (
           <Link key={item.href} href={item.href} className={path === item.href ? "on" : ""}>
             <Icon name={item.icon} size={18} />
             {item.label === "Overview" ? "Home" : item.label.split(" ")[0]}

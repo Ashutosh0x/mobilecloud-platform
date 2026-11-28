@@ -1,5 +1,9 @@
 //! # mobilecloud-shield
 //!
+//! This crate is not mounted on the core engine, the tunnel, or the web
+//! console. The console firewall is a separate in-process rules list. Do not
+//! describe this crate as protection that is already in front of traffic.
+//!
 //! Rate limiting, Web Application Firewall (WAF), and IP blocklist middleware
 //! for MobileCloud edge services.
 //!

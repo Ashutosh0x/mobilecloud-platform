@@ -1,5 +1,7 @@
 # MobileCloud — Security Audit
 
+**Later pass:** `docs/WEB-ANDROID-AUDIT-2026-11.md` is the status for the web console and the Android client. This file still describes commit `8305cee`. On published `main` (`8b769d0`) the deployment listener is still the bare fallback this report calls P0-01. The working tree adds a token check; that check is not a release until it is committed.
+
 **Date:** 2026-11-28
 **Scope:** the whole repository at `8305cee` — the TypeScript control plane, the
 Rust core engine, the edge tunnel relay and client, the edge shield, the fleet

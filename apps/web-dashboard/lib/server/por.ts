@@ -1,3 +1,4 @@
+import { createHash, createPublicKey, verify as verifySignature } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { newId } from "./db.ts";
 
@@ -7,8 +8,22 @@ import { newId } from "./db.ts";
  * The reconciliation mathematics is *not* implemented here. It lives in the
  * Rust `por-kernel` crate — the single source of financial truth — and is
  * executed by the attestor / mesh nodes. This module only stores the kernel's
- * output and serves it read-only, so a client can never invent a reserve
- * ratio: with no published attestation the state is explicitly `unverified`.
+ * output and serves it read-only.
+ *
+ * Storing the kernel's output is not the same as trusting it. An attestation
+ * is a *claim* about a reserve ratio, and a claim that nobody checks is worth
+ * nothing. So the console verifies the quorum itself: the attestor's signers
+ * are listed in `MOBILECLOUD_POR_SIGNERS` (hex Ed25519 public keys) and every
+ * signature must verify over the canonical attestation message before the
+ * ratio is shown as verified.
+ *
+ * Two states, never blurred:
+ *
+ *   * `verified` — a quorum of registered signers signed this exact
+ *     attestation. The console checked the signatures itself.
+ *   * `unverified` — an attestation is stored, but this deployment has no
+ *     signer registry, so nothing checked the signatures. The ratio is shown
+ *     as an *attestation*, never as a proof.
  */
 
 export const POR_STATUSES = ["healthy", "warning", "stale", "critical", "frozen", "zero_supply"] as const;
@@ -27,6 +42,9 @@ export type AttestationInput = {
   observedAt: number;
 };
 
+/** One signer's signature over the canonical attestation message. */
+export type AttestationSignature = { signer: string; signature: string };
+
 export type PorAttestation = AttestationInput & { id: string; recordedAt: number };
 
 export type PorState = {
@@ -40,10 +58,125 @@ export type PorState = {
 export const UNVERIFIED_REASON =
   "No proof-of-reserve attestation has been published for this account. Reserve figures shown anywhere else would be unverified.";
 
+/** The marker the console writes when it has checked the quorum itself. */
+export const VERIFIED_QUORUM_PREFIX = "verified:";
+/** The marker the console writes when it could not check anything. */
+export const UNVERIFIED_QUORUM_PREFIX = "unverified:";
+
 /** u128 base-unit amounts arrive as decimal strings (they exceed JS integers). */
 const BASE_UNITS = /^\d{1,39}$/;
 const DIGEST = /^[a-fA-F0-9]{16,128}$/;
 const RATIO_CEILING = 1_000_000; // 10,000 bps = 100%; cap absurd "backing" faults.
+const SIGNER_KEY = /^[a-fA-F0-9]{64}$/;
+const ED25519_SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
+
+/**
+ * The bytes a signer signs.
+ *
+ * Every field that carries meaning is bound, in a fixed order, with a domain
+ * separator — so a signature over one attestation cannot be replayed onto
+ * another.
+ */
+export function attestationMessage(value: {
+  status: string;
+  reserveRatioBps: number;
+  totalBackingBase: string;
+  totalLiabilitiesBase: string;
+  netDifferenceBase: string;
+  ledgerSequence: number | null;
+  observedAt: number;
+}): Buffer {
+  const canonical = [
+    "FURLPAY_POR_V2",
+    value.status,
+    String(value.reserveRatioBps),
+    value.totalBackingBase,
+    value.totalLiabilitiesBase,
+    value.netDifferenceBase,
+    value.ledgerSequence === null ? "null" : String(value.ledgerSequence),
+    String(value.observedAt),
+  ].join("\n");
+  return Buffer.from(canonical, "utf8");
+}
+
+/**
+ * The registered signers for this deployment.
+ *
+ * `MOBILECLOUD_POR_SIGNERS` is a comma-separated list of hex Ed25519 public
+ * keys. `MOBILECLOUD_POR_QUORUM` is how many of them must sign; without it,
+ * every registered signer must sign.
+ */
+export function parseSignerRegistry(env: NodeJS.ProcessEnv = process.env): { signers: string[]; threshold: number } {
+  const signers = (env.MOBILECLOUD_POR_SIGNERS ?? "")
+    .split(",")
+    .map((value) => value.trim().toLowerCase())
+    .filter((value) => SIGNER_KEY.test(value));
+  const unique = [...new Set(signers)];
+  const configured = Number(env.MOBILECLOUD_POR_QUORUM ?? unique.length);
+  const threshold = Number.isInteger(configured) && configured > 0 ? Math.min(configured, unique.length || 1) : unique.length;
+  return { signers: unique, threshold };
+}
+
+function ed25519PublicKey(hex: string): ReturnType<typeof createPublicKey> {
+  return createPublicKey({
+    key: Buffer.concat([ED25519_SPKI_PREFIX, Buffer.from(hex, "hex")]),
+    format: "der",
+    type: "spki",
+  });
+}
+
+/**
+ * Verifies the quorum over an attestation.
+ *
+ * With no signer registry configured the result is `unverified` — not a
+ * failure, but never a proof. With a registry, the signatures must be present,
+ * from registered signers, distinct, and valid over the canonical message.
+ */
+export function verifyQuorum(
+  value: AttestationInput,
+  signatures: AttestationSignature[],
+  registry: { signers: string[]; threshold: number },
+): { verified: boolean; marker: string; reason: string } {
+  if (!registry.signers.length) {
+    return {
+      verified: false,
+      marker: `${UNVERIFIED_QUORUM_PREFIX}no-signer-registry`,
+      reason: "This deployment has no signer registry, so the attestation's signatures were not checked. The figures below are an attestation, not a proof.",
+    };
+  }
+  const message = attestationMessage(value);
+  const accepted = new Set<string>();
+  for (const entry of signatures) {
+    const signer = entry.signer.trim().toLowerCase();
+    if (!registry.signers.includes(signer) || accepted.has(signer)) continue;
+    if (!SIGNER_KEY.test(signer) || !/^[a-fA-F0-9]+$/.test(entry.signature)) continue;
+    try {
+      if (verifySignature(null, message, ed25519PublicKey(signer), Buffer.from(entry.signature, "hex"))) {
+        accepted.add(signer);
+      }
+    } catch {
+      // A malformed key or signature is simply not an accepted signature.
+    }
+  }
+  if (accepted.size < registry.threshold) {
+    return {
+      verified: false,
+      marker: `${UNVERIFIED_QUORUM_PREFIX}${accepted.size}/${registry.threshold}`,
+      reason: `Only ${accepted.size} of the required ${registry.threshold} registered signers produced a valid signature.`,
+    };
+  }
+  return {
+    verified: true,
+    marker: `${VERIFIED_QUORUM_PREFIX}${accepted.size}/${registry.signers.length}`,
+    reason: `${accepted.size} of ${registry.signers.length} registered signers signed this exact attestation; the console verified every signature.`,
+  };
+}
+
+/** True when the stored quorum marker means "this console checked the signatures". */
+export function isVerifiedQuorum(quorum: string | null): boolean {
+  return typeof quorum === "string" && quorum.startsWith(VERIFIED_QUORUM_PREFIX);
+}
+
 
 function asInt(value: unknown, min: number, max: number): number | null {
   const n = typeof value === "string" && value.trim() !== "" ? Number(value) : value;
@@ -54,6 +187,34 @@ function asOptionalString(value: unknown, max: number): { ok: true; value: strin
   if (value === undefined || value === null || value === "") return { ok: true, value: null };
   if (typeof value !== "string" || value.length > max) return { ok: false };
   return { ok: true, value };
+}
+
+/**
+ * Reads the signature list an attestor submitted.
+ *
+ * The shape is checked here so a malformed list is a clear 400 rather than a
+ * crash inside the verifier.
+ */
+export function readAttestationSignatures(
+  input: unknown,
+): { ok: true; value: AttestationSignature[] } | { ok: false; error: string } {
+  if (input === undefined || input === null) return { ok: true, value: [] };
+  if (!Array.isArray(input)) return { ok: false, error: "signatures must be an array" };
+  if (input.length > 64) return { ok: false, error: "too many signatures" };
+  const signatures: AttestationSignature[] = [];
+  for (const entry of input) {
+    if (!entry || typeof entry !== "object") return { ok: false, error: "each signature must be an object" };
+    const signer = (entry as { signer?: unknown }).signer;
+    const signature = (entry as { signature?: unknown }).signature;
+    if (typeof signer !== "string" || !SIGNER_KEY.test(signer)) {
+      return { ok: false, error: "each signature needs a hex Ed25519 public key as signer" };
+    }
+    if (typeof signature !== "string" || !/^[a-fA-F0-9]{128}$/.test(signature)) {
+      return { ok: false, error: "each signature needs a 64-byte hex signature" };
+    }
+    signatures.push({ signer: signer.toLowerCase(), signature: signature.toLowerCase() });
+  }
+  return { ok: true, value: signatures };
 }
 
 export function validateAttestation(
@@ -181,10 +342,16 @@ export function porState(db: DatabaseSync, owner: string): PorState {
   if (!attestation) {
     return { verified: false, status: "unverified", reason: UNVERIFIED_REASON, attestation: null, checkedAt: Date.now() };
   }
+  // The console only reports a reserve ratio as verified when it checked
+  // the quorum itself. An attestation stored by a deployment with no signer
+  // registry is still shown, but it is an attestation and never a proof.
+  const verified = isVerifiedQuorum(attestation.quorum);
   return {
-    verified: true,
-    status: attestation.status,
-    reason: `Latest attestation recorded ${new Date(attestation.recordedAt).toISOString()}.`,
+    verified,
+    status: verified ? attestation.status : "unverified",
+    reason: verified
+      ? `Latest attestation recorded ${new Date(attestation.recordedAt).toISOString()}. The quorum was verified by this console.`
+      : `Latest attestation recorded ${new Date(attestation.recordedAt).toISOString()}, but its signatures were not verified by this console, so the figures below are an attestation and not a proof.`,
     attestation,
     checkedAt: Date.now(),
   };
