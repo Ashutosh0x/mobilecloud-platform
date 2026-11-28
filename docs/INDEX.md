@@ -56,6 +56,7 @@ on testnet on 2026-11-21 — including live rejections of six attack classes.
 | [AUTH.md](AUTH.md) | Unified authentication: passkeys, Login with MobileCloud, CLI device and PKCE grants, scoped sessions, refresh rotation, audit and login risk |
 | [ORIGINS.md](ORIGINS.md) | Trusted origins, relying party IDs and reverse proxies: the origin allowlist, WebAuthn RP IDs, tunnels and troubleshooting |
 | [GAP-AUDIT-2026-11.md](GAP-AUDIT-2026-11.md) | The P1–P22 gap audit and its closure status: what was fixed in code, what needs a credential, a device or a decision |
+| [SECURITY-AUDIT-2026-11.md](SECURITY-AUDIT-2026-11.md) | The security audit: ten findings ranked P0–P9 with file-level evidence, what was checked and found sound, and what was not audited |
 | [SSO.md](SSO.md) | Custom SSO provider: OIDC discovery and PKCE, ID tokens and JWKS, SAML 2.0 IdP, SCIM 2.0 provisioning, single logout, client administration |
 | [IDENTITY-ARCHITECTURE.md](IDENTITY-ARCHITECTURE.md) | Identity-provider boundary, components, client roles and planned work |
 | [OIDC-PROVIDER.md](OIDC-PROVIDER.md) | OIDC endpoints, flows, claims, clients and consent |

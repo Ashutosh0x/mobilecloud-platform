@@ -16,6 +16,45 @@ function addWebhook(owner: string, url: string, events: string, secret = "s3cr3t
   return id;
 }
 
+test("the private-target opt-in is refused in production", async (t) => {
+  const env = process.env as Record<string, string | undefined>;
+  const previousNode = env.NODE_ENV;
+  const previousFlag = env.MOBILECLOUD_WEBHOOK_ALLOW_PRIVATE;
+  t.after(() => {
+    if (previousNode === undefined) delete env.NODE_ENV; else env.NODE_ENV = previousNode;
+    if (previousFlag === undefined) delete env.MOBILECLOUD_WEBHOOK_ALLOW_PRIVATE;
+    else env.MOBILECLOUD_WEBHOOK_ALLOW_PRIVATE = previousFlag;
+  });
+  env.MOBILECLOUD_WEBHOOK_ALLOW_PRIVATE = "1";
+
+  // The hostname looks public; it resolves to loopback. The flag must not
+  // help in production.
+  env.NODE_ENV = "production";
+  db.prepare("DELETE FROM webhook_deliveries").run();
+  const owner = "wh-owner-flag";
+  addWebhook(owner, "https://rebind.example/hook", "project.created");
+  enqueueForEvent(db, owner, "project.created", "evt-flag", { id: "evt-flag" });
+  let sent = 0;
+  const fakeFetch = (async () => {
+    sent += 1;
+    return new Response("ok", { status: 200 });
+  }) as unknown as typeof fetch;
+  const resolve = async () => [{ address: "127.0.0.1", family: "ipv4" as const }];
+  const attempts = await deliverPending(db, { fetchImpl: fakeFetch, resolve, now: Date.now() + 1 });
+  assert.equal(attempts[0].status, "failed");
+  assert.equal(sent, 0, "nothing may be sent in production");
+
+  // In development the same flag is the documented local-testing opt-in.
+  env.NODE_ENV = "development";
+  db.prepare("DELETE FROM webhook_deliveries").run();
+  const devOwner = "wh-owner-flag-dev";
+  addWebhook(devOwner, "https://rebind.example/hook", "project.created");
+  enqueueForEvent(db, devOwner, "project.created", "evt-flag-dev", { id: "evt-flag-dev" });
+  const devAttempts = await deliverPending(db, { fetchImpl: fakeFetch, resolve, now: Date.now() + 1 });
+  assert.equal(devAttempts[0].status, "delivered");
+  assert.equal(sent, 1);
+});
+
 test("subscriptions match exact, wildcard, and prefix forms", () => {
   assert.equal(subscribed("*", "anything"), true);
   assert.equal(subscribed("project.created", "project.created"), true);

@@ -3,7 +3,7 @@ import { isIP } from "node:net";
 import type { DatabaseSync } from "node:sqlite";
 import { newId } from "./db.ts";
 import { record as recordUsage } from "./metering.ts";
-import { safeRequest, type ResolvedAddress, type Transport } from "./ssrf.ts";
+import { safeRequest, SsrfError, type ResolvedAddress, type Transport } from "./ssrf.ts";
 
 /**
  * Outbound webhook delivery.
@@ -154,7 +154,11 @@ export async function deliverPending(
       }, {
         transport,
         resolve: options.resolve,
-        allowPrivate: process.env.MOBILECLOUD_WEBHOOK_ALLOW_PRIVATE === "1",
+        // The opt-in is for local testing only. In production it is refused,
+        // so one environment variable cannot turn off the address validation
+        // for every webhook.
+        allowPrivate: process.env.MOBILECLOUD_WEBHOOK_ALLOW_PRIVATE === "1"
+          && process.env.NODE_ENV !== "production",
         timeoutMs: REQUEST_TIMEOUT_MS,
       });
       if (response.status >= 200 && response.status < 300) {
@@ -167,6 +171,13 @@ export async function deliverPending(
       }
     } catch (error) {
       const message = error instanceof Error ? error.message.slice(0, 200) : "delivery failed";
+      // A target the SSRF client refuses will never become deliverable, so it
+      // fails immediately instead of consuming the retry budget five times.
+      if (error instanceof SsrfError) {
+        finalize(db, row, "failed", null, message, now);
+        attempts.push({ id: row.id, status: "failed", responseStatus: null, error: message });
+        continue;
+      }
       retry(db, row, null, message, now);
       attempts.push({ id: row.id, status: row.attempts + 1 >= MAX_ATTEMPTS ? "failed" : "pending", responseStatus: null, error: message });
     }
