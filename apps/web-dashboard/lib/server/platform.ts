@@ -279,5 +279,11 @@ export function capabilities() {
     { name: "Webhook delivery", state: "active", detail: "A delivery is queued in the same transaction as its event, signed with HMAC-SHA256, retried with exponential backoff up to 5 attempts, and recorded in a delivery log." },
     { name: "Console screen privacy", state: "active", detail: "The optional screen password does not authorize API requests." },
     { name: "Local resource records", state: "active", detail: "Functions execute in a bounded in-process runtime. DNS, team invites, and billing are not provisioned; storage and databases have limited local-only lifecycles." },
+    { name: "GeoDNS records", state: "active", detail: "Zones and routing decisions are stored and resolved in this database. They are not served on port 53." },
+    { name: "Region probes", state: "active", detail: "A health URL you enter is fetched once when you press Probe. There is no anycast map." },
+    { name: "CDN cache", state: "unavailable", detail: "Cache rules can be saved. No edge cache is connected to this process." },
+    { name: "Fleet mesh", state: "unavailable", detail: "An opt-in policy can be saved. No phone is serving traffic, and earnings are not calculated." },
+    { name: "FurlPay settlement", state: "unavailable", detail: "Ledger rows are notes you enter. No stablecoin, chain, or payout is connected." },
+    { name: "BGP", state: "unavailable", detail: "This process has no ASN and no BGP session." },
   ];
 }

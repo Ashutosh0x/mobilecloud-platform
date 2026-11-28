@@ -29,6 +29,14 @@ const GROUPS = [
     { href: "/device", label: "Link device", icon: "shield" },
     { href: "/settings", label: "Settings", icon: "gear" },
   ] },
+  { label: "Network", items: [
+    { href: "/dns", label: "DNS", icon: "globe" },
+    { href: "/regions", label: "Regions", icon: "globe" },
+    { href: "/cdn", label: "CDN", icon: "box" },
+    { href: "/fleet", label: "Fleet", icon: "android" },
+    { href: "/furlpay", label: "FurlPay", icon: "card" },
+    { href: "/compliance", label: "Compliance", icon: "shield" },
+  ] },
   { label: "Infrastructure", items: [
     { href: "/domains", label: "Domains", icon: "globe" },
     { href: "/storage", label: "Storage", icon: "box" },
@@ -44,7 +52,7 @@ const GROUPS = [
 ];
 
 const ALL = GROUPS.flatMap((group) => group.items);
-const GO: Record<string, string> = { o: "/", p: "/projects", d: "/deployments", a: "/analytics", f: "/firewall", l: "/logs", s: "/settings", b: "/builds" };
+const GO: Record<string, string> = { o: "/", p: "/projects", d: "/deployments", a: "/analytics", f: "/firewall", l: "/logs", s: "/settings", b: "/builds", n: "/dns", r: "/regions", c: "/cdn", m: "/fleet", y: "/furlpay" };
 
 function Gate() {
   const { call, setToast } = useCloud();

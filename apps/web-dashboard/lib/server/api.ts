@@ -8,6 +8,7 @@ import { deriveStatus } from "../domain-status.ts";
 import { BUILDER_DISABLED, builderConfig, dispatchDeploy, dispatchRollback, probeBuilder } from "./builder.ts";
 import { ROLES, hasPermission, normalizeRole, roleFor, viewerMayMutate } from "./rbac.ts";
 import { dataRoot, isRetiredPassword, newId, openDb, tokenHash, verifyPassword } from "./db.ts";
+import { ecosystemRoute } from "./ecosystem.ts";
 import { collectAnalytics, collectHost, collectMetrics } from "./metrics.ts";
 import { collectSubsystems } from "./health.ts";
 import {
@@ -60,7 +61,14 @@ import { FunctionError, RUNTIME_DISABLED, validateSource } from "./runtime.ts";
 import { executeFunction, runtimeEnabled } from "./isolate.ts";
 import { deliverableHost, listDeliveries } from "./webhook.ts";
 import { parseSteps, runWorkflow } from "./workflows.ts";
-import { insertAttestation, porState, validateAttestation } from "./por.ts";
+import {
+  insertAttestation,
+  parseSignerRegistry,
+  porState,
+  readAttestationSignatures,
+  validateAttestation,
+  verifyQuorum,
+} from "./por.ts";
 import { approveFromBrowser, approvePairing, closePairing, createPairing, expireStale, listDevices, markAwaitingApproval, publicPairing, readPairing, renameDevice, revokeDevice, scanPairing, scanProofMatches, secretMatches } from "./pairing.ts";
 import { encodePairingTicket, renderPairingQr } from "./qr.ts";
 import { renderLoginQr } from "./qr.ts";
@@ -2353,14 +2361,24 @@ async function route(req: Request, parts: string[]): Promise<{ response: Respons
   if (key === "POST por") {
     // Ingestion for the (external) attestor: it publishes the por-kernel output
     // verbatim. The control plane never computes a reserve ratio itself.
-    const validated = validateAttestation(await body(req));
+    const porInput = await body(req);
+    const validated = validateAttestation(porInput);
     if (!validated.ok) return { response: json({ error: validated.error }, 400), status: 400, owner };
+    const signatures = readAttestationSignatures(porInput.signatures);
+    if (!signatures.ok) return { response: json({ error: signatures.error }, 400), status: 400, owner };
+    const registry = parseSignerRegistry();
+    const quorum = verifyQuorum(validated.value, signatures.value, registry);
+    // With a registry configured, a signature that does not verify is fatal:
+    // the attestation is not stored at all.
+    if (registry.signers.length > 0 && !quorum.verified) {
+      return { response: json({ error: quorum.reason, quorum: quorum.marker }, 400), status: 400, owner };
+    }
     const attestation = tx(db, () => {
-      const row = insertAttestation(db, owner, validated.value);
-      publish(db, owner, "por.attested", row.id, { status: row.status, reserveRatioBps: row.reserveRatioBps });
+      const row = insertAttestation(db, owner, { ...validated.value, quorum: quorum.marker });
+      publish(db, owner, "por.attested", row.id, { status: row.status, reserveRatioBps: row.reserveRatioBps, verified: quorum.verified });
       return row;
     });
-    return { response: json({ ok: true, attestation }, 201), status: 201, owner };
+    return { response: json({ ok: true, attestation, verified: quorum.verified, reason: quorum.reason }, 201), status: 201, owner };
   }
   if (key === "GET webhook-deliveries") {
     return { response: json({ deliveries: listDeliveries(db, owner, 100) }), status: 200, owner };
@@ -3464,8 +3482,11 @@ async function route(req: Request, parts: string[]): Promise<{ response: Respons
     const command = str((await body(req)).command);
     const [bin, arg] = command.split(/\s+/);
     let output = "";
-    if (bin === "help") output = "help, whoami, projects, deployments, metrics";
-    else if (bin === "whoami") output = `${user.name} <${user.email}> ${user.role}`;
+    if (bin === "help") output = "help, whoami, projects, deployments, metrics, zones";
+    else if (bin === "zones") {
+      const rows = db.prepare("SELECT name, policy FROM dns_zones WHERE owner_id = ? ORDER BY name").all(owner) as { name: string; policy: string }[];
+      output = rows.length ? rows.map((zone) => `${zone.name} ${zone.policy} (stored locally, not published)`).join("\n") : "no zones";
+    } else if (bin === "whoami") output = `${user.name} <${user.email}> ${user.role}`;
     else if (bin === "projects") {
       const rows = listProjects(owner);
       output = rows.length ? rows.map((p) => p.name).join("\n") : "no projects";
@@ -3481,6 +3502,9 @@ async function route(req: Request, parts: string[]): Promise<{ response: Respons
     log(owner, "info", "shell", `$ ${command || "(empty)"}`);
     return { response: json({ output }), status: 200, owner };
   }
+
+  const ecosystem = await ecosystemRoute(db, owner, method, parts, req);
+  if (ecosystem) return { response: json(ecosystem.body, ecosystem.status), status: ecosystem.status, owner };
 
   return { response: json({ error: "Not found" }, 404), status: 404, owner };
 }

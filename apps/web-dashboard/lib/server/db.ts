@@ -845,6 +845,94 @@ function migrate(db: DatabaseSync) {
     db.prepare("UPDATE domains SET updated_at = created_at WHERE updated_at = 0").run();
     db.exec("INSERT INTO control_plane_migrations (version) VALUES (10)");
   }
+  // v11 stores the operator's own DNS, region, cache, fleet, ledger, and
+  // compliance records. Nothing here is published to a public nameserver,
+  // a payment rail, or a phone fleet.
+  if (!db.prepare("SELECT 1 FROM control_plane_migrations WHERE version = 11").get()) {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS dns_zones (
+        id TEXT PRIMARY KEY,
+        owner_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        ttl INTEGER NOT NULL,
+        policy TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        UNIQUE(owner_id, name)
+      );
+      CREATE TABLE IF NOT EXISTS dns_records (
+        id TEXT PRIMARY KEY,
+        owner_id TEXT NOT NULL,
+        zone_id TEXT NOT NULL,
+        type TEXT NOT NULL,
+        name TEXT NOT NULL,
+        value TEXT NOT NULL,
+        ttl INTEGER NOT NULL,
+        country TEXT,
+        weight INTEGER NOT NULL DEFAULT 1,
+        priority INTEGER NOT NULL DEFAULT 100,
+        created_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS health_checks (
+        id TEXT PRIMARY KEY,
+        owner_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        url TEXT NOT NULL,
+        last_status INTEGER,
+        last_latency_ms INTEGER,
+        last_error TEXT,
+        checked_at INTEGER,
+        created_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS pops (
+        id TEXT PRIMARY KEY,
+        owner_id TEXT NOT NULL,
+        region_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        country TEXT NOT NULL,
+        continent TEXT NOT NULL,
+        address TEXT NOT NULL,
+        health_url TEXT,
+        sovereignty TEXT,
+        cost_note TEXT,
+        healthy INTEGER,
+        latency_ms INTEGER,
+        checked_at INTEGER,
+        created_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS cache_rules (
+        id TEXT PRIMARY KEY,
+        owner_id TEXT NOT NULL,
+        path TEXT NOT NULL,
+        ttl_seconds INTEGER NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS fleet_policies (
+        owner_id TEXT PRIMARY KEY,
+        opted_in INTEGER NOT NULL,
+        cpu_limit INTEGER,
+        bandwidth_mb INTEGER,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS ledger_entries (
+        id TEXT PRIMARY KEY,
+        owner_id TEXT NOT NULL,
+        direction TEXT NOT NULL,
+        amount TEXT NOT NULL,
+        currency TEXT NOT NULL,
+        memo TEXT NOT NULL,
+        at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS compliance_rules (
+        id TEXT PRIMARY KEY,
+        owner_id TEXT NOT NULL,
+        region TEXT NOT NULL,
+        regulation TEXT NOT NULL,
+        note TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+      INSERT INTO control_plane_migrations (version) VALUES (11);
+    `);
+  }
 }
 
 /** Adds a column only when the table does not already have it. */
