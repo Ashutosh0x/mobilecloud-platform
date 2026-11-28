@@ -312,10 +312,15 @@ function Start-McInstance {
       The script is safe to run repeatedly: an instance that is already
       running is left alone. A port held by a foreign process is reported and
       never taken over.
+
+      `-TrustedOrigin` approves one extra origin — the hostname of a
+      development tunnel, for example. It is added to the console's exact
+      allowlist; nothing else about the deployment changes.
   #>
   param(
     [Parameter(Mandatory = $true)]
-    [string] $Name
+    [string] $Name,
+    [string] $TrustedOrigin
   )
 
   $instance = Get-McInstance $Name
@@ -350,6 +355,7 @@ function Start-McInstance {
     MOBILECLOUD_BOOTSTRAP_PASSWORD = $instance.bootstrapPassword
     MOBILECLOUD_WEB_HOST = '127.0.0.1'
   }
+  if ($TrustedOrigin) { $environment['MOBILECLOUD_TRUSTED_ORIGINS'] = $TrustedOrigin }
   if ($instance.publicOrigin) {
     $environment['MOBILECLOUD_PUBLIC_ORIGIN'] = $instance.publicOrigin
     $environment['MOBILECLOUD_ISSUER'] = $instance.publicOrigin
@@ -375,6 +381,48 @@ function Start-McInstance {
   } finally {
     foreach ($key in $saved.Keys) { [Environment]::SetEnvironmentVariable($key, $saved[$key]) }
   }
+}
+
+function Start-McTunnel {
+  <#
+    .SYNOPSIS
+      Starts a Cloudflare quick tunnel for one instance and returns its URL.
+
+    .DESCRIPTION
+      The tunnel hostname is random, so it is read from the tunnel's own log
+      and handed to the console as an explicitly approved origin. The console
+      trusts that one hostname and nothing else: another tunnel host is still
+      refused.
+  #>
+  param(
+    [Parameter(Mandatory = $true)]
+    [string] $Name,
+    [switch] $Quiet
+  )
+
+  $instance = Get-McInstance $Name
+  $cloudflared = Join-Path $script:McLogs 'bin/cloudflared.exe'
+  if (-not (Test-Path $cloudflared)) { throw "cloudflared was not found at $cloudflared." }
+
+  $log = Join-Path $script:McLogs "$Name-tunnel.err.log"
+  $process = Start-Process -FilePath $cloudflared `
+    -ArgumentList @('tunnel', '--no-autoupdate', '--url', "http://localhost:$($instance.port)") `
+    -WorkingDirectory $script:McLogs -WindowStyle Hidden -PassThru `
+    -RedirectStandardOutput (Join-Path $script:McLogs "$Name-tunnel.out.log") `
+    -RedirectStandardError $log
+
+  for ($attempt = 0; $attempt -lt 60; $attempt++) {
+    Start-Sleep -Seconds 1
+    $match = Select-String -Path $log -Pattern 'https://[a-z0-9-]+\.trycloudflare\.com' -ErrorAction SilentlyContinue | Select-Object -Last 1
+    if ($match) {
+      $url = $match.Matches.Value
+      # Write-Host, not Write-Output: the function returns the URL, and a
+      # pipeline message would turn it into an array.
+      if (-not $Quiet) { Write-Host "$Name tunnel started (pid $($process.Id)): $url" }
+      return $url
+    }
+  }
+  throw "the tunnel for $Name did not report a hostname within 60 seconds."
 }
 
 function Test-McDashboardAssets {

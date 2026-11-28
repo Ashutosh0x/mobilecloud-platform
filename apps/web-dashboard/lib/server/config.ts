@@ -71,6 +71,34 @@ export function validateRuntimeConfig(env: NodeJS.ProcessEnv = process.env): Con
     production ? "MOBILECLOUD_ISSUER must be a bare HTTPS origin (defaults to the public origin)" : "development issuer",
   );
 
+  // The trusted-origin list is an exact allowlist: no wildcards, no paths,
+  // and HTTPS only in production. An invalid entry fails the deployment
+  // rather than being silently dropped.
+  const trustedRaw = (env.MOBILECLOUD_TRUSTED_ORIGINS ?? "").trim();
+  if (trustedRaw) {
+    const entries = trustedRaw.split(/[\s,]+/).filter(Boolean);
+    const malformed = entries.filter((entry) => entry.includes("*") || !isOrigin(entry, !production));
+    add(
+      "trusted_origins",
+      malformed.length === 0,
+      malformed.length === 0
+        ? `${entries.length} additional trusted origin${entries.length === 1 ? "" : "s"}`
+        : `MOBILECLOUD_TRUSTED_ORIGINS has invalid entries: ${malformed.join(", ")} (exact origins only${production ? ", HTTPS in production" : ""})`,
+    );
+  }
+
+  // The relying party id is a hostname, never a URL, and it must be the
+  // console's own hostname or a parent domain of it.
+  const rpId = (env.MOBILECLOUD_WEBAUTHN_RP_ID ?? "").trim();
+  if (rpId) {
+    const bare = !rpId.includes("://") && !rpId.includes("/") && !rpId.includes(":");
+    add(
+      "webauthn_rp_id",
+      bare,
+      bare ? `relying party id ${rpId}` : "MOBILECLOUD_WEBAUTHN_RP_ID must be a bare hostname, not a URL",
+    );
+  }
+
   const password = env.MOBILECLOUD_BOOTSTRAP_PASSWORD;
   if (password) {
     add(

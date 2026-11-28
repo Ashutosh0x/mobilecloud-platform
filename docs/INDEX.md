@@ -54,6 +54,7 @@ on testnet on 2026-11-21 — including live rejections of six attack classes.
 | [DOMAIN-CONFIGURATION-UI-UX-2026.md](DOMAIN-CONFIGURATION-UI-UX-2026.md) | Domain configuration UX across the web console and Android app: DNS provider auto-detection, verification, SSL/TLS lifecycle, real-time sync, and the state/error matrix |
 | [DOMAINS.md](DOMAINS.md) | Honest status ledger for the domain configuration lifecycle: what is implemented per phase, what is not, and how to verify it |
 | [AUTH.md](AUTH.md) | Unified authentication: passkeys, Login with MobileCloud, CLI device and PKCE grants, scoped sessions, refresh rotation, audit and login risk |
+| [ORIGINS.md](ORIGINS.md) | Trusted origins, relying party IDs and reverse proxies: the origin allowlist, WebAuthn RP IDs, tunnels and troubleshooting |
 | [SSO.md](SSO.md) | Custom SSO provider: OIDC discovery and PKCE, ID tokens and JWKS, SAML 2.0 IdP, SCIM 2.0 provisioning, single logout, client administration |
 | [IDENTITY-ARCHITECTURE.md](IDENTITY-ARCHITECTURE.md) | Identity-provider boundary, components, client roles and planned work |
 | [OIDC-PROVIDER.md](OIDC-PROVIDER.md) | OIDC endpoints, flows, claims, clients and consent |

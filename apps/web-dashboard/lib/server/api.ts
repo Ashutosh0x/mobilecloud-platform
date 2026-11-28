@@ -1,4 +1,4 @@
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { mkdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
@@ -10,6 +10,15 @@ import { ROLES, hasPermission, normalizeRole, roleFor, viewerMayMutate } from ".
 import { dataRoot, isRetiredPassword, newId, openDb, tokenHash, verifyPassword } from "./db.ts";
 import { collectAnalytics, collectHost, collectMetrics } from "./metrics.ts";
 import { collectSubsystems } from "./health.ts";
+import {
+  approvedRequestOrigin,
+  effectiveOrigin,
+  isTrustedOrigin,
+  parseOrigin,
+  relyingPartyId,
+  resolveOriginPolicy,
+  type OriginPolicy,
+} from "./origins.ts";
 import { capabilities, collectObservability, inspectRequest, listBuilds, listDrives, listFirewallEvents, listRules, listWorkflows, observedJa4, summarizeVitals, trafficSummary } from "./platform.ts";
 import { approveDevice, clearProtection, createToken, gateCookie, identityProviders, listNotifications, listSessions, listTokens, listWebhooks, notify, pollDevice, protectionStatus, readGate, setProtection, startDevice, unlockProtection, userFromBearer } from "./identity.ts";
 import { assessLoginRisk, geoFor, listAuthEvents, logAuthEvent } from "./audit.ts";
@@ -197,8 +206,42 @@ function publicOrigin(): string | null {
   }
 }
 
+/**
+ * The trusted-origin policy for this deployment.
+ *
+ * It is read from the environment and cached for a second. The cache key is
+ * the configuration itself, so a changed environment takes effect at once
+ * rather than after the cache expires.
+ */
+let policyCache: { key: string; at: number; policy: OriginPolicy } | null = null;
+
+function originPolicyKey(): string {
+  return [
+    process.env.NODE_ENV ?? "",
+    process.env.MOBILECLOUD_PUBLIC_ORIGIN ?? "",
+    process.env.MOBILECLOUD_TRUSTED_ORIGINS ?? "",
+    process.env.PORT ?? "",
+  ].join("\u0000");
+}
+
+function originPolicy(): OriginPolicy {
+  const key = originPolicyKey();
+  const now = Date.now();
+  if (policyCache && policyCache.key === key && now - policyCache.at < 1000) return policyCache.policy;
+  const policy = resolveOriginPolicy(process.env);
+  policyCache = { key, at: now, policy };
+  return policy;
+}
+
 function secureCookie(req: Request): boolean {
-  return process.env.NODE_ENV === "production" || publicOrigin()?.startsWith("https://") === true || new URL(req.url).protocol === "https:";
+  if (process.env.NODE_ENV === "production") return true;
+  if (publicOrigin()?.startsWith("https://") === true) return true;
+  // An approved HTTPS origin — a tunnel, for example — is a secure origin
+  // even though the console itself is listening on plain HTTP behind it.
+  const policy = originPolicy();
+  const origin = effectiveOrigin(req, policy);
+  if (origin?.startsWith("https://")) return true;
+  return new URL(req.url).protocol === "https:";
 }
 
 function cookieHeader(req: Request, token: string, maxAge: number) {
@@ -236,19 +279,74 @@ function timingSafeEq(a: string, b: string): boolean {
   return timingSafeEqual(left, right);
 }
 
+/**
+ * The origin check for a state-changing request.
+ *
+ * The browser's `Origin` header may only *select* an origin the operator
+ * approved; it can never create trust. The approved set lives in
+ * `lib/server/origins.ts` and comes from the environment alone, so a forged
+ * `Host` or `X-Forwarded-Host` header changes nothing.
+ *
+ * The user-facing message is deliberately vague — it must not tell an
+ * attacker which origins are accepted. The structured diagnostic below carries
+ * the detail for the operator.
+ */
 function requireOrigin(req: Request): void {
   const origin = req.headers.get("origin");
-  let allowed = origin === null || origin === publicOrigin();
-  // Match the gateway's dev allowlist without trusting a request-derived host.
-  if (!allowed && process.env.NODE_ENV !== "production" && !process.env.MOBILECLOUD_PUBLIC_ORIGIN) {
-    const port = Number(process.env.PORT ?? 3210);
-    if (Number.isInteger(port) && port > 0 && port <= 65535) {
-      allowed = ["localhost", "127.0.0.1", "[::1]"].some((host) => origin === new URL(`http://${host}:${port}`).origin);
-    }
+  const policy = originPolicy();
+  // A request without an Origin header is a native client (the CLI), a
+  // same-origin navigation or a GET. Those are allowed.
+  if (origin !== null && !isTrustedOrigin(origin, policy)) {
+    logOriginRejection(req, origin, policy, "origin_not_trusted");
+    throw new RequestError(403, ORIGIN_REJECTED_MESSAGE);
   }
-  if (!allowed || req.headers.get("sec-fetch-site") === "cross-site") {
-    throw new RequestError(403, "Request origin is not allowed");
+  // A cross-site request is refused even when the origin header is absent:
+  // `Origin: null` (a sandboxed frame) must not be treated as same-origin.
+  if (req.headers.get("sec-fetch-site") === "cross-site") {
+    logOriginRejection(req, origin, policy, "cross_site_request");
+    throw new RequestError(403, ORIGIN_REJECTED_MESSAGE);
   }
+}
+
+/** What the browser is told. The detail belongs in the log, not in the page. */
+const ORIGIN_REJECTED_MESSAGE =
+  "Unable to verify this sign-in request. Please refresh the page and try again. If the problem persists, contact support.";
+
+/**
+ * The path a request was aimed at, for diagnostics.
+ *
+ * It is derived from the request URL's path only. The host is deliberately
+ * left out: a log line must not record an attacker-supplied hostname.
+ */
+function requestRoute(req: Request): string {
+  try {
+    return new URL(req.url).pathname.slice(0, 180);
+  } catch {
+    return "unknown";
+  }
+}
+
+/**
+ * A structured diagnostic for a rejected origin.
+ *
+ * It records the route, the observed origin, the configuration identifier and
+ * the environment. It never records a password, a token, a cookie, a
+ * challenge or a credential.
+ */
+function logOriginRejection(req: Request, origin: string | null, policy: ReturnType<typeof originPolicy>, category: string): void {
+  console.warn(JSON.stringify({
+    at: new Date().toISOString(),
+    level: "warn",
+    service: "identity",
+    category: "origin_rejected",
+    reason: category,
+    route: requestRoute(req),
+    observedOrigin: origin,
+    expectedOrigin: policy.canonical,
+    trustedOriginCount: policy.trusted.length,
+    environment: process.env.NODE_ENV ?? "development",
+    correlationId: req.headers.get("x-correlation-id") ?? randomUUID(),
+  }));
 }
 
 function requireCsrf(req: Request, auth: Authentication | null): void {
@@ -478,10 +576,20 @@ async function parameters(req: Request, maxBytes = 16 * 1024): Promise<Record<st
 }
 
 function originOf(req: Request) {
-  const configured = publicOrigin();
-  if (configured) return configured;
-  if (process.env.NODE_ENV === "production") throw new RequestError(503, "Configure the public HTTPS origin before starting pairing");
-  return new URL(req.url).origin;
+  const policy = originPolicy();
+  // The approved origin of *this* request when the browser is on one of the
+  // approved origins, otherwise the canonical origin. An unapproved origin is
+  // never used to build a URL: a forged Host header cannot redirect a user.
+  const approved = effectiveOrigin(req, policy);
+  if (approved) return approved;
+  if (policy.production) throw new RequestError(503, "Configure the public HTTPS origin before starting pairing");
+  // Development without a configured origin: the loopback address of this
+  // console, never a host taken from the request.
+  const port = Number(process.env.PORT ?? 3210);
+  if (!Number.isInteger(port) || port <= 0 || port > 65535) {
+    throw new RequestError(503, "Configure the public origin before starting pairing");
+  }
+  return `http://127.0.0.1:${port}`;
 }
 
 /** Turns a pairing state-machine reason into something a user can act on. */
@@ -3386,15 +3494,18 @@ async function route(req: Request, parts: string[]): Promise<{ response: Respons
  * passkey for somebody else's site.
  */
 function passkeyConfig(req: Request): { rpId: string; rpName: string; origin: string } {
-  const origin = publicOrigin() ?? originOf(req);
-  const url = new URL(origin);
-  const configured = process.env.MOBILECLOUD_WEBAUTHN_RP_ID?.trim();
-  let rpId = url.hostname;
-  if (configured) {
-    if (url.hostname !== configured && !url.hostname.endsWith(`.${configured}`)) {
-      throw new RequestError(503, "MOBILECLOUD_WEBAUTHN_RP_ID must be the console hostname or one of its parent domains.");
-    }
-    rpId = configured;
+  const policy = originPolicy();
+  // The expected client origin is the origin the browser is actually on, but
+  // only when the operator approved it. An unapproved origin cannot become the
+  // expected origin, so a ceremony started from one fails on the client-data
+  // check instead of being quietly accepted.
+  const origin = approvedRequestOrigin(req, policy) ?? policy.canonical;
+  if (!origin) {
+    throw new RequestError(503, "Configure the public origin before starting a passkey ceremony.");
+  }
+  const rpId = relyingPartyId(origin, process.env.MOBILECLOUD_WEBAUTHN_RP_ID);
+  if (!rpId) {
+    throw new RequestError(503, "MOBILECLOUD_WEBAUTHN_RP_ID must be a bare hostname of this console or one of its parent domains.");
   }
   return { rpId, rpName: "MobileCloud", origin };
 }

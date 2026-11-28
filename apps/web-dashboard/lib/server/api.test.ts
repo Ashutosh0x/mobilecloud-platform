@@ -82,6 +82,61 @@ test("cross-origin login and non-JSON login do not establish sessions", async ()
   assert.equal(wrongType.status, 415);
 });
 
+test("a rejected origin reports a friendly message and no session", async () => {
+  const response = await request("auth/login", "POST", credentials, { origin: "https://evil.example" });
+  assert.equal(response.status, 403);
+  assert.equal(response.headers.getSetCookie().length, 0);
+  const { error } = await response.json();
+  // The message must not leak which origins are accepted.
+  assert.match(error, /Unable to verify this sign-in request/);
+  assert.doesNotMatch(error, /trycloudflare|console\.example\.test/);
+});
+
+test("a forged host or forwarded header cannot make an origin trusted", async () => {
+  const forged = await request("auth/login", "POST", credentials, {
+    origin: "https://evil.example",
+    host: "console.example.test",
+    "x-forwarded-host": "console.example.test",
+    "x-forwarded-proto": "https",
+    forwarded: "host=console.example.test;proto=https",
+  });
+  assert.equal(forged.status, 403);
+  assert.equal(forged.headers.getSetCookie().length, 0);
+});
+
+test("an explicitly approved tunnel origin signs in, an arbitrary one does not", async (t) => {
+  const previous = process.env.MOBILECLOUD_TRUSTED_ORIGINS;
+  t.after(() => {
+    if (previous === undefined) delete process.env.MOBILECLOUD_TRUSTED_ORIGINS;
+    else process.env.MOBILECLOUD_TRUSTED_ORIGINS = previous;
+  });
+  process.env.MOBILECLOUD_TRUSTED_ORIGINS = "https://sandy-suggest-marsh-tribes.trycloudflare.com";
+
+  const approved = await request("auth/login", "POST", credentials, { origin: "https://sandy-suggest-marsh-tribes.trycloudflare.com" });
+  assert.equal(approved.status, 200);
+  assert.ok(approved.headers.getSetCookie().some((cookie) => cookie.startsWith("mc_session=")));
+
+  // Another tunnel host is still unapproved.
+  const other = await request("auth/login", "POST", credentials, { origin: "https://some-other-host.trycloudflare.com" });
+  assert.equal(other.status, 403);
+  assert.equal(other.headers.getSetCookie().length, 0);
+});
+
+test("the CLI device grant is not coupled to the browser origin policy", async (t) => {
+  const previous = process.env.MOBILECLOUD_TRUSTED_ORIGINS;
+  t.after(() => {
+    if (previous === undefined) delete process.env.MOBILECLOUD_TRUSTED_ORIGINS;
+    else process.env.MOBILECLOUD_TRUSTED_ORIGINS = previous;
+  });
+  // Only the tunnel is trusted; the CLI still polls from its own machine.
+  process.env.MOBILECLOUD_TRUSTED_ORIGINS = "https://sandy-suggest-marsh-tribes.trycloudflare.com";
+  const code = await request("auth/device/code", "POST");
+  assert.equal(code.status, 200);
+  const { deviceCode, userCode } = await code.json();
+  assert.ok(deviceCode);
+  assert.ok(userCode);
+});
+
 test("only development permits default loopback browser origins", async (t) => {
   const env: Record<string, string | undefined> = process.env;
   const keys = ["NODE_ENV", "MOBILECLOUD_PUBLIC_ORIGIN", "PORT"];
