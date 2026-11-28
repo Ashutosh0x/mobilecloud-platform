@@ -131,3 +131,5 @@ jobs:
         run: node scripts/radar.mjs --check
       - name: Integrity manifest matches tracked files
         run: node scripts/integrity-manifest.mjs
+      - name: Documentation links resolve
+        run: node scripts/check-docs.mjs

@@ -4,190 +4,175 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>MobileCloud documentation</title>
-  <meta name="description" content="What the MobileCloud web console, Android app, and engine actually do. Stored records are not a public network." />
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%230066FF'/%3E%3C/svg%3E" />
+  <meta name="description" content="What MobileCloud is: a web console and an Android console on one SQLite control plane, plus Rust programs that are not those screens." />
   <style>
     :root {
-      --bg: #0A0A0F;
-      --card: #14141C;
-      --text: #F4F6FB;
-      --mid: #A8B0C2;
-      --low: #7C8496;
-      --line: #2A2E3A;
-      --brand: #0066FF;
-      --cyan: #00D4FF;
-      --green: #00C853;
-      --orange: #FF6D00;
-      --red: #FF1744;
-      --gold: #FFD600;
+      --bg: #ffffff;
+      --page: #f7f8fa;
+      --ink: #12141a;
+      --mid: #3c4250;
+      --low: #5c6573;
+      --line: #e4e7ee;
+      --brand: #0066ff;
+      --card: #ffffff;
     }
     * { box-sizing: border-box; }
-    body {
-      margin: 0;
-      background: var(--bg);
-      color: var(--text);
-      font: 15px/1.55 "Segoe UI", Inter, system-ui, sans-serif;
-    }
-    a { color: var(--cyan); }
-    header, main { width: min(920px, calc(100% - 32px)); margin: 0 auto; }
-    header { padding: 40px 0 8px; }
-    h1 { font-size: 32px; line-height: 1.2; margin: 0 0 8px; }
-    h2 { font-size: 22px; margin: 36px 0 10px; }
-    h3 { font-size: 16px; margin: 22px 0 8px; }
-    p, li { color: var(--mid); }
-    .lead { font-size: 17px; max-width: 68ch; }
-    nav { display: flex; flex-wrap: wrap; gap: 8px 14px; margin: 18px 0; }
-    nav a { color: var(--text); text-decoration: none; border-bottom: 1px solid var(--line); }
-    .icons { display: flex; flex-wrap: wrap; gap: 8px; }
-    .icons img { height: 28px; }
-    table { width: 100%; border-collapse: collapse; margin: 12px 0 20px; }
+    body { margin: 0; background: var(--page); color: var(--ink); font: 16px/1.55 "Segoe UI", Inter, system-ui, sans-serif; }
+    a { color: var(--brand); }
+    header { background: var(--bg); border-bottom: 1px solid var(--line); }
+    .wrap { width: min(1080px, calc(100% - 32px)); margin: 0 auto; }
+    header .wrap { padding: 28px 0 18px; }
+    h1 { font-size: 32px; line-height: 1.15; margin: 0 0 8px; }
+    h2 { font-size: 22px; margin: 32px 0 8px; }
+    h3 { font-size: 16px; margin: 18px 0 6px; }
+    p, li, td { color: var(--mid); }
+    .lead { font-size: 18px; max-width: 70ch; }
+    nav.top { display: flex; flex-wrap: wrap; gap: 10px 16px; margin-top: 14px; }
+    nav.top a { color: var(--ink); text-decoration: none; border-bottom: 1px solid var(--line); }
+    main { padding-bottom: 48px; }
+    table { width: 100%; border-collapse: collapse; background: var(--card); }
     th, td { text-align: left; vertical-align: top; padding: 8px 10px; border-bottom: 1px solid var(--line); }
-    th { color: var(--low); font-weight: 600; font-size: 12px; letter-spacing: .04em; text-transform: uppercase; }
-    code { font-family: ui-monospace, Consolas, monospace; font-size: 13px; color: var(--text); }
-    .note { border-left: 3px solid var(--gold); padding: 8px 12px; color: var(--mid); }
-    footer { color: var(--low); padding: 28px 0 48px; }
+    th { color: var(--low); font-size: 12px; letter-spacing: .04em; text-transform: uppercase; }
+    code, pre { font-family: ui-monospace, Consolas, monospace; font-size: 13px; }
+    pre { background: var(--card); border: 1px solid var(--line); padding: 12px 14px; overflow: auto; }
+    .note { background: #fff8db; border: 1px solid #f0e2a0; padding: 10px 12px; color: var(--ink); }
+    #q { width: min(420px, 100%); padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; font: inherit; }
+    #list a { display: block; padding: 6px 0; border-bottom: 1px solid var(--line); text-decoration: none; }
+    #list a span { display: block; color: var(--low); font-size: 13px; }
+    .icons img { height: 28px; margin: 0 6px 6px 0; }
+    footer { color: var(--low); padding: 8px 0 28px; }
   </style>
 </head>
 <body>
   <header>
-    <h1>MobileCloud</h1>
-    <p class="lead">A Next.js console and an Android console share one SQLite control plane. The Rust engine, the DNS crate, and the edge-shield crate are in this repository. They are not the same thing as the screens in the two clients.</p>
-    <nav>
-      <a href="#status">Status</a>
-      <a href="#stack">Stack</a>
-      <a href="#clients">Clients</a>
-      <a href="#security">Security</a>
-      <a href="#run">Run</a>
-      <a href="#docs">Every document</a>
-    </nav>
-    <p class="note">This page is the GitHub Pages home for the <code>docs/</code> folder. After the Docs workflow runs on <code>main</code>, the public address is <code>https://ashutosh0x.github.io/mobilecloud-platform/</code>. The source of the page is this file.</p>
+    <div class="wrap">
+      <h1>MobileCloud</h1>
+      <p class="lead">A web console and an Android console share one SQLite account. The Rust engine, the DNS server, and the edge-shield crate are separate programs in the same repository. Opening a screen does not start those programs.</p>
+      <nav class="top">
+        <a href="#what">What it is</a>
+        <a href="#status">Status</a>
+        <a href="#setup">Setup</a>
+        <a href="#stack">Stack</a>
+        <a href="#security">Security</a>
+        <a href="#docs">Documents</a>
+      </nav>
+    </div>
   </header>
   <main>
-    <h2 id="status">Release status</h2>
-    <p>Read this before any feature list. A stored row is not a public service.</p>
-    <table>
-      <thead><tr><th>Claim</th><th>What the code does</th></tr></thead>
-      <tbody>
-        <tr><td>Web console</td><td>Next.js 15.5 on Node 22. Account data is SQLite. Public signup is off. A viewer cannot write DNS, regions, cache, fleet, ledger, or compliance.</td></tr>
-        <tr><td>Android app</td><td>A console client for the same API. It has the Network screens. It does not run the Rust engine, publish DNS, or enroll the phone.</td></tr>
-        <tr><td>Network records</td><td>Zones, records, regions, cache rules, a fleet opt-in, ledger notes, and compliance notes stay in SQLite. Cost routing is refused. A probe older than five minutes is not a latency sample. Nothing is published on port 53.</td></tr>
-        <tr><td>Deployment listener</td><td>Requires a project token or the operator token. Anonymous access exists only when <code>MOBILECLOUD_DEPLOYMENT_PUBLIC=1</code>. Unknown hosts get 404. GitHub <code>main</code> at <code>8b769d0</code> does not have this gate until that commit is merged.</td></tr>
-        <tr><td>Preview and images</td><td>Preview responses drop <code>Set-Cookie</code>. An image path is canonicalised and must stay under <code>static/</code>.</td></tr>
-        <tr><td>Edge shield</td><td>The <code>mobilecloud-shield</code> crate is not mounted on the engine, the tunnel, or the web API. The console firewall is a separate in-process rules engine.</td></tr>
-        <tr><td>DNS authority</td><td><code>dns-authority</code> is a separate server. The console pages do not start it.</td></tr>
-        <tr><td>Proof of reserve</td><td>The console stores an attestation. With no signer registry it is unverified. Unverified figures are not a checked reserve. Custody and a CPA attestation are not in this process.</td></tr>
-        <tr><td>CloudShell in the web API</td><td>A fixed command list: help, whoami, projects, deployments, metrics, zones. It is not a host shell. <code>deploy</code> is refused.</td></tr>
-        <tr><td>Payments, CDN, mesh, BGP</td><td>Not running. The screens say so.</td></tr>
-      </tbody>
-    </table>
+    <div class="wrap">
+      <h2 id="what">What MobileCloud is</h2>
+      <p>The engineering problem is one account that stays the same on a browser and on a phone, with an audit of what was stored and what was only measured. The web app is <code>apps/web-dashboard</code> (Next.js 15.5, React 19, Node 22). The phone app is <code>android-app</code> (Kotlin 2.0.21, Jetpack Compose, API 30–35). Both call the same HTTP API. Writes from a viewer are refused for DNS, regions, cache, fleet, the ledger, and compliance. Public signup is off.</p>
+      <p>FurlPay is a separate product. This repository can be its OpenID provider when that is configured. A MobileCloud session does not authorize a payment, a transfer, a withdrawal, a wallet signature, or an agent spend.</p>
+      <p class="note">This page is the GitHub Pages home. Rendered Markdown is in the repository. The address of this page is <code>https://ashutosh0x.github.io/mobilecloud-platform/</code>.</p>
 
-    <h2 id="stack">Technology stack</h2>
-    <p>A coloured badge is a language or library the clients use. A grey badge is in the tree and is not what those clients are serving.</p>
-    <h3>Clients</h3>
-    <p class="icons">
-      <img alt="Rust" src="https://img.shields.io/badge/Rust-000000?style=for-the-badge&amp;logo=rust&amp;logoColor=white" />
-      <img alt="Kotlin 2.0.21" src="https://img.shields.io/badge/Kotlin_2.0.21-7F52FF?style=for-the-badge&amp;logo=kotlin&amp;logoColor=white" />
-      <img alt="Jetpack Compose" src="https://img.shields.io/badge/Jetpack_Compose-4285F4?style=for-the-badge&amp;logo=jetpackcompose&amp;logoColor=white" />
-      <img alt="TypeScript 5.9" src="https://img.shields.io/badge/TypeScript_5.9-3178C6?style=for-the-badge&amp;logo=typescript&amp;logoColor=white" />
-      <img alt="Node.js 22" src="https://img.shields.io/badge/Node.js_22-5FA04E?style=for-the-badge&amp;logo=nodedotjs&amp;logoColor=white" />
-      <img alt="Next.js 15.5" src="https://img.shields.io/badge/Next.js_15.5-000000?style=for-the-badge&amp;logo=nextdotjs&amp;logoColor=white" />
-      <img alt="React 19" src="https://img.shields.io/badge/React_19-61DAFB?style=for-the-badge&amp;logo=react&amp;logoColor=black" />
-      <img alt="SQLite" src="https://img.shields.io/badge/SQLite-003B57?style=for-the-badge&amp;logo=sqlite&amp;logoColor=white" />
-      <img alt="WebSocket" src="https://img.shields.io/badge/WebSocket-010101?style=for-the-badge&amp;logo=socketdotio&amp;logoColor=white" />
-      <img alt="Phosphor icons" src="https://img.shields.io/badge/Phosphor_Icons-7C4DFF?style=for-the-badge" />
-    </p>
-    <h3>Identity the console implements</h3>
-    <p class="icons">
-      <img alt="WebAuthn" src="https://img.shields.io/badge/WebAuthn_passkeys-00B4AB?style=for-the-badge" />
-      <img alt="OpenID Connect" src="https://img.shields.io/badge/OIDC_%2B_PKCE-EB5424?style=for-the-badge&amp;logo=openid&amp;logoColor=white" />
-      <img alt="SAML" src="https://img.shields.io/badge/SAML_2.0-6E40C9?style=for-the-badge" />
-      <img alt="SCIM" src="https://img.shields.io/badge/SCIM_2.0-6E40C9?style=for-the-badge" />
-      <img alt="GitHub" src="https://img.shields.io/badge/GitHub_OAuth-181717?style=for-the-badge&amp;logo=github&amp;logoColor=white" />
-    </p>
-    <h3>In the repository, not the running console</h3>
-    <p class="icons">
-      <img alt="DNS crate" src="https://img.shields.io/badge/dns--authority_not_the_console-555555?style=for-the-badge&amp;logo=rust&amp;logoColor=white" />
-      <img alt="Shield crate" src="https://img.shields.io/badge/edge_shield_not_mounted-555555?style=for-the-badge&amp;logo=shield&amp;logoColor=white" />
-      <img alt="Stellar testnet" src="https://img.shields.io/badge/Stellar_Soroban_testnet-08B5E5?style=for-the-badge&amp;logo=stellar&amp;logoColor=white" />
-      <img alt="Paper trading" src="https://img.shields.io/badge/trading--engine_paper_only-555555?style=for-the-badge&amp;logo=solana&amp;logoColor=white" />
-      <img alt="Python audit script" src="https://img.shields.io/badge/Python_audit_script-3776AB?style=for-the-badge&amp;logo=python&amp;logoColor=white" />
-    </p>
+      <h2 id="status">What is running</h2>
+      <table>
+        <thead><tr><th>Piece</th><th>Status</th></tr></thead>
+        <tbody>
+          <tr><td>Web console and Android console</td><td>Implemented. They edit the same stored records.</td></tr>
+          <tr><td>Network pages</td><td>SQLite only. No port 53, no public DNS, no CDN, no phone mesh, no settlement.</td></tr>
+          <tr><td>Deployment listener</td><td>Requires a project token or the operator token. Anonymous only when <code>MOBILECLOUD_DEPLOYMENT_PUBLIC=1</code>. This is on <code>main</code>.</td></tr>
+          <tr><td>Preview and images</td><td><code>Set-Cookie</code> is stripped. Image paths must stay under <code>static/</code>.</td></tr>
+          <tr><td>Edge shield</td><td>The crate is not mounted.</td></tr>
+          <tr><td>DNS authority</td><td>A separate server. The console does not start it.</td></tr>
+          <tr><td>Proof of reserve</td><td>Unverified unless signer keys are configured and the quorum checks. Not a custody attestation. The contract evidence is Stellar testnet.</td></tr>
+          <tr><td>Trading engine</td><td>Paper only.</td></tr>
+          <tr><td>CloudShell API</td><td>Fixed commands: help, whoami, projects, deployments, metrics, zones. Not a host shell.</td></tr>
+        </tbody>
+      </table>
 
-    <h2 id="clients">The two clients</h2>
-    <table>
-      <thead><tr><th>Surface</th><th>Path</th><th>Boundary</th></tr></thead>
-      <tbody>
-        <tr><td>Web console</td><td><code>apps/web-dashboard</code></td><td>Session cookie, CSRF on writes, owner / member / viewer. Network deletes ask first. Fleet opt-in keeps a saved CPU or bandwidth cap.</td></tr>
-        <tr><td>Android</td><td><code>android-app</code></td><td>Backup off. Cleartext HTTP off. The launcher is the only exported component. The user confirms the server URL before the password is sent.</td></tr>
-        <tr><td>Engine</td><td><code>core-engine</code></td><td>Operator API and a separate deployment listener. The listener is gated in this tree. Preview cookies are stripped. Image paths stay inside <code>static/</code>.</td></tr>
-        <tr><td>CLI</td><td><code>cli</code></td><td>Device grant or PKCE against the same account. See <a href="AUTH.md">AUTH.md</a>.</td></tr>
-      </tbody>
-    </table>
-
-    <h2 id="security">Security register</h2>
-    <p><a href="SECURITY-AUDIT-2026-11.md">SECURITY-AUDIT-2026-11.md</a> is the whole-repository pass at commit <code>8305cee</code>. It still says the deployment listener has no auth layer. That sentence is true of that commit and of published <code>main</code> at <code>8b769d0</code>. It is not the description of this working tree.</p>
-    <p><a href="WEB-ANDROID-AUDIT-2026-11.md">WEB-ANDROID-AUDIT-2026-11.md</a> is the web and Android register dated 2026-11-29. In this tree the listener credential, the cookie strip, the image path check, the Android Network screens, confirm-before-delete, the SQLite login throttle, and the reserve wording are present. The shield crate is still unmounted. <code>api.ts</code> is still one handler. There is no background re-probe. GitHub <code>main</code> does not contain those fixes until the branch is merged.</p>
-    <p>Health and region probes go through the SSRF-safe client in <code>lib/server/ssrf.ts</code>. A name that resolves to a private, link-local, or metadata address is refused.</p>
-
-    <h2 id="run">Run the console</h2>
-    <p>Set <code>MOBILECLOUD_BOOTSTRAP_PASSWORD</code> to a unique password of at least 12 characters before the first sign-in. Remove it from the environment after the account exists. There is no public signup.</p>
-    <pre><code>cd apps/web-dashboard
-npm ci
+      <h2 id="setup">Setup</h2>
+      <p>Node.js 22 or newer, then from <code>apps/web-dashboard</code>:</p>
+      <pre><code>npm ci
+# PowerShell
+$env:MOBILECLOUD_BOOTSTRAP_PASSWORD = "replace-with-12-or-more-chars"
 npm run dev</code></pre>
-    <p>The console listens on port 3210. The realtime gateway listens on 3211. The database file is <code>apps/web-dashboard/data/mobilecloud.db</code> unless <code>MOBILECLOUD_DB</code> is set. The longer runbook is <a href="DEPLOYMENT.md">DEPLOYMENT.md</a>. The repository README is <a href="https://github.com/Ashutosh0x/mobilecloud-platform/blob/main/README.md">README.md</a>.</p>
+      <p>Open <code>http://localhost:3210</code>. The gateway is on port 3211. The database is <code>apps/web-dashboard/data/mobilecloud.db</code> unless <code>MOBILECLOUD_DB</code> is set. Remove the bootstrap password from the environment after the account exists.</p>
+      <p>Full steps: <a href="getting-started/INSTALLATION.md">installation</a>, <a href="getting-started/WINDOWS-SETUP.md">Windows</a>, <a href="getting-started/MACOS-SETUP.md">macOS</a>, <a href="getting-started/LINUX-SETUP.md">Linux</a>, <a href="getting-started/TROUBLESHOOTING.md">troubleshooting</a>, <a href="development/ENVIRONMENT-VARIABLES.md">environment variables</a>, <a href="cli/COMMAND-REFERENCE.md">CLI</a>.</p>
 
-    <h2 id="docs">Every document in this folder</h2>
-    <p>These files are the long form. This page does not replace a measured result with a summary.</p>
-    <table>
-      <thead><tr><th>Document</th><th>What it is</th></tr></thead>
-      <tbody>
-        <tr><td><a href="INDEX.md">INDEX.md</a></td><td>The markdown map and the proof-of-reserve status tags.</td></tr>
-        <tr><td><a href="WEB-ANDROID-AUDIT-2026-11.md">WEB-ANDROID-AUDIT-2026-11.md</a></td><td>Web and Android findings, P0–P9, and what this tree changed.</td></tr>
-        <tr><td><a href="SECURITY-AUDIT-2026-11.md">SECURITY-AUDIT-2026-11.md</a></td><td>Repository security audit at <code>8305cee</code>.</td></tr>
-        <tr><td><a href="GAP-AUDIT-2026-11.md">GAP-AUDIT-2026-11.md</a></td><td>Earlier gap audit and what still needs a credential, a device, or a decision.</td></tr>
-        <tr><td><a href="FEATURE-REPORT.md">FEATURE-REPORT.md</a></td><td>Claimed systems versus what the source does.</td></tr>
-        <tr><td><a href="FEATURE-STATUS.md">FEATURE-STATUS.md</a></td><td>Generated from <code>features/status.json</code>.</td></tr>
-        <tr><td><a href="ARCHITECTURE.md">ARCHITECTURE.md</a></td><td>Component dataflow.</td></tr>
-        <tr><td><a href="REALTIME-SYNC.md">REALTIME-SYNC.md</a></td><td>Outbox, WebSocket gateway, and cursor recovery.</td></tr>
-        <tr><td><a href="AUTH.md">AUTH.md</a></td><td>Passkeys, QR login, device grant, PKCE, sessions.</td></tr>
-        <tr><td><a href="ORIGINS.md">ORIGINS.md</a></td><td>Trusted origins and the WebAuthn relying party id.</td></tr>
-        <tr><td><a href="SSO.md">SSO.md</a></td><td>OIDC, SAML, and SCIM.</td></tr>
-        <tr><td><a href="IDENTITY-ARCHITECTURE.md">IDENTITY-ARCHITECTURE.md</a></td><td>Identity boundary and client roles.</td></tr>
-        <tr><td><a href="OIDC-PROVIDER.md">OIDC-PROVIDER.md</a></td><td>Discovery, token, userinfo, revocation, logout.</td></tr>
-        <tr><td><a href="PASSKEYS-BIOMETRICS.md">PASSKEYS-BIOMETRICS.md</a></td><td>Passkeys and step-up.</td></tr>
-        <tr><td><a href="ACCOUNT-LINKING.md">ACCOUNT-LINKING.md</a></td><td>Linking without merging on email.</td></tr>
-        <tr><td><a href="SESSION-AND-LOGOUT.md">SESSION-AND-LOGOUT.md</a></td><td>Logout scopes and refresh rotation.</td></tr>
-        <tr><td><a href="KEY-MANAGEMENT.md">KEY-MANAGEMENT.md</a></td><td>Signing keys and the production KMS requirement.</td></tr>
-        <tr><td><a href="IDENTITY-SECURITY.md">IDENTITY-SECURITY.md</a></td><td>Identity threat controls.</td></tr>
-        <tr><td><a href="IDENTITY-OPERATIONS.md">IDENTITY-OPERATIONS.md</a></td><td>Health, backup, and incident notes.</td></tr>
-        <tr><td><a href="DEPLOYMENT.md">DEPLOYMENT.md</a></td><td>How the console is run and checked.</td></tr>
-        <tr><td><a href="GITHUB-INTEGRATION.md">GITHUB-INTEGRATION.md</a></td><td>GitHub OAuth, sealed tokens, signed webhooks.</td></tr>
-        <tr><td><a href="BUILD-SYSTEM.md">BUILD-SYSTEM.md</a></td><td>Live builds. A repository target is analysis only.</td></tr>
-        <tr><td><a href="DOMAINS.md">DOMAINS.md</a></td><td>Domain lifecycle. SSL is recorded, not provisioned.</td></tr>
-        <tr><td><a href="DOMAIN-CONFIGURATION-UI-UX-2026.md">DOMAIN-CONFIGURATION-UI-UX-2026.md</a></td><td>Domain screens on web and Android.</td></tr>
-        <tr><td><a href="CLOUDSHELL.md">CLOUDSHELL.md</a></td><td>Terminal gateway, preview, and file transfer.</td></tr>
-        <tr><td><a href="FURLPAY-INTEGRATION.md">FURLPAY-INTEGRATION.md</a></td><td>FurlPay as an OIDC relying party. SSO does not authorize a payment.</td></tr>
-        <tr><td><a href="FURLPAY-DEPLOYMENT.md">FURLPAY-DEPLOYMENT.md</a></td><td>Tunnel and container notes for the identity edge.</td></tr>
-        <tr><td><a href="FURLPAY-DOMAIN-EXPOSURE-2026.md">FURLPAY-DOMAIN-EXPOSURE-2026.md</a></td><td>Domain exposure model. Not a statement that every region is live.</td></tr>
-        <tr><td><a href="SECURITY-MODEL.md">SECURITY-MODEL.md</a></td><td>Quorum and digest design.</td></tr>
-        <tr><td><a href="SECURITY_THREAT_MODEL.md">SECURITY_THREAT_MODEL.md</a></td><td>Assets, boundaries, and the adversarial test plan.</td></tr>
-        <tr><td><a href="SOLVENCY-MODEL.md">SOLVENCY-MODEL.md</a></td><td>Basis points and thresholds.</td></tr>
-        <tr><td><a href="VERIFIED-BASELINE.md">VERIFIED-BASELINE.md</a></td><td>Testnet evidence from 2026-11-21.</td></tr>
-        <tr><td><a href="PROTOCOL-30-XDR.md">PROTOCOL-30-XDR.md</a></td><td>XDR wire-format notes.</td></tr>
-        <tr><td><a href="STELLAR-SOROBAN.md">STELLAR-SOROBAN.md</a></td><td>Contract mechanics on testnet.</td></tr>
-        <tr><td><a href="GOVERNANCE.md">GOVERNANCE.md</a></td><td>Gate 7 policy notes.</td></tr>
-        <tr><td><a href="ACURAST-TEE.md">ACURAST-TEE.md</a></td><td>Attestor signing notes and what is not established.</td></tr>
-        <tr><td><a href="INTEGRATION-GUIDE.md">INTEGRATION-GUIDE.md</a></td><td>How to read a proof-of-reserve attestation.</td></tr>
-        <tr><td><a href="AUDIT-EVIDENCE.md">AUDIT-EVIDENCE.md</a></td><td>Integrity manifests and verification scripts.</td></tr>
-        <tr><td><a href="AUDIT-REMEDIATION-2026-11.md">AUDIT-REMEDIATION-2026-11.md</a></td><td>Earlier remediation status.</td></tr>
-        <tr><td><a href="IMPLEMENTATION_AUDIT.md">IMPLEMENTATION_AUDIT.md</a></td><td>Phase 0 inventory.</td></tr>
-        <tr><td><a href="IMPLEMENTATION_ROADMAP.md">IMPLEMENTATION_ROADMAP.md</a></td><td>Phased engineering plan.</td></tr>
-        <tr><td><a href="PRODUCTION_READINESS.md">PRODUCTION_READINESS.md</a></td><td>What is deployable and what is not.</td></tr>
-        <tr><td><a href="COMPETITIVE-ROADMAP.md">COMPETITIVE-ROADMAP.md</a></td><td>Per-item status against other platforms.</td></tr>
-        <tr><td><a href="ROADMAP.md">ROADMAP.md</a></td><td>Phase plan with status tags.</td></tr>
-      </tbody>
-    </table>
-    <footer>MobileCloud documentation. Figures on the product screens come from the database, the operating system, or a probe. This page does not add any.</footer>
+      <h2 id="stack">Stack</h2>
+      <p>Colour marks a language the clients use. Grey marks a crate that is not what those screens are serving.</p>
+      <p class="icons">
+        <img alt="Rust" src="https://img.shields.io/badge/Rust-000000?style=for-the-badge&amp;logo=rust&amp;logoColor=white" />
+        <img alt="Kotlin" src="https://img.shields.io/badge/Kotlin_2.0.21-7F52FF?style=for-the-badge&amp;logo=kotlin&amp;logoColor=white" />
+        <img alt="Compose" src="https://img.shields.io/badge/Jetpack_Compose-4285F4?style=for-the-badge&amp;logo=jetpackcompose&amp;logoColor=white" />
+        <img alt="TypeScript" src="https://img.shields.io/badge/TypeScript_5.9-3178C6?style=for-the-badge&amp;logo=typescript&amp;logoColor=white" />
+        <img alt="Node" src="https://img.shields.io/badge/Node.js_22-5FA04E?style=for-the-badge&amp;logo=nodedotjs&amp;logoColor=white" />
+        <img alt="Next" src="https://img.shields.io/badge/Next.js_15.5-000000?style=for-the-badge&amp;logo=nextdotjs&amp;logoColor=white" />
+        <img alt="React" src="https://img.shields.io/badge/React_19-61DAFB?style=for-the-badge&amp;logo=react&amp;logoColor=black" />
+        <img alt="SQLite" src="https://img.shields.io/badge/SQLite-003B57?style=for-the-badge&amp;logo=sqlite&amp;logoColor=white" />
+      </p>
+      <p class="icons">
+        <img alt="DNS crate" src="https://img.shields.io/badge/dns--authority_not_the_console-555555?style=for-the-badge&amp;logo=rust&amp;logoColor=white" />
+        <img alt="Shield" src="https://img.shields.io/badge/edge_shield_not_mounted-555555?style=for-the-badge&amp;logo=shield&amp;logoColor=white" />
+        <img alt="Stellar testnet" src="https://img.shields.io/badge/Stellar_testnet-08B5E5?style=for-the-badge&amp;logo=stellar&amp;logoColor=white" />
+        <img alt="Paper trading" src="https://img.shields.io/badge/trading_engine_paper_only-555555?style=for-the-badge&amp;logo=solana&amp;logoColor=white" />
+      </p>
+
+      <h2 id="security">Security</h2>
+      <p><a href="SECURITY-AUDIT-2026-11.md">SECURITY-AUDIT-2026-11.md</a> describes commit <code>8305cee</code>. In that commit the deployment listener had no auth layer. Current <code>main</code> requires a token unless the operator sets <code>MOBILECLOUD_DEPLOYMENT_PUBLIC=1</code>. <a href="WEB-ANDROID-AUDIT-2026-11.md">WEB-ANDROID-AUDIT-2026-11.md</a> is the web and Android register. The shield crate is still not mounted. <code>api.ts</code> is still one handler. Health probes use the SSRF-safe client.</p>
+
+      <h2 id="docs">Documents</h2>
+      <p><input id="q" type="search" placeholder="Filter documents" aria-label="Filter documents" /></p>
+      <div id="list"></div>
+      <footer>Figures on the product screens come from the database, the operating system, or a probe. This page does not add any.</footer>
+    </div>
   </main>
+  <script>
+    const docs = [
+      ["getting-started/INSTALLATION.md", "Clone and choose an operating system"],
+      ["getting-started/WINDOWS-SETUP.md", "PowerShell: console, Rust, Gradle"],
+      ["getting-started/MACOS-SETUP.md", "macOS console setup"],
+      ["getting-started/LINUX-SETUP.md", "Linux setup shaped like CI"],
+      ["getting-started/PREREQUISITES.md", "Node 22, Rust, JDK, Android SDK"],
+      ["getting-started/FIRST-RUN.md", "Bootstrap password and first sign-in"],
+      ["getting-started/TROUBLESHOOTING.md", "Failures and the check to keep"],
+      ["architecture/SYSTEM-OVERVIEW.md", "Clients, SQLite, and separate Rust programs"],
+      ["development/ENVIRONMENT-VARIABLES.md", "Variables confirmed in source"],
+      ["development/TESTING.md", "cargo, npm test, Gradle, integrity"],
+      ["web/README.md", "Next.js scripts and where the API lives"],
+      ["android/README.md", "Console client. Backup off. Cleartext off."],
+      ["rust/README.md", "Workspace crates and what is mounted"],
+      ["cli/COMMAND-REFERENCE.md", "mobilecloud login, devices, sessions"],
+      ["operations/README.md", "Windows instance scripts and backup"],
+      ["security/README.md", "Which audit describes which commit"],
+      ["integrations/README.md", "GitHub, SSO, FurlPay boundary"],
+      ["reference/README.md", "Pointers and the status codes that are asserted"],
+      ["README.md", "Map of this documentation folder"],
+      ["AUTH.md", "Passkeys, QR login, device grant, PKCE"],
+      ["ORIGINS.md", "Trusted origins and the WebAuthn RP id"],
+      ["REALTIME-SYNC.md", "Outbox and the WebSocket gateway"],
+      ["SSO.md", "OIDC, SAML, and SCIM"],
+      ["DOMAINS.md", "Domain lifecycle. SSL is recorded, not provisioned."],
+      ["DEPLOYMENT.md", "Running the console"],
+      ["CLOUDSHELL.md", "Terminal gateway, preview, file transfer"],
+      ["GITHUB-INTEGRATION.md", "OAuth, sealed tokens, signed webhooks"],
+      ["BUILD-SYSTEM.md", "Live builds. Repository target analyses only."],
+      ["FURLPAY-INTEGRATION.md", "Relying party. SSO does not authorize a payment."],
+      ["FEATURE-REPORT.md", "Claimed systems versus the source"],
+      ["FEATURE-STATUS.md", "Generated from features/status.json"],
+      ["WEB-ANDROID-AUDIT-2026-11.md", "Web and Android findings"],
+      ["SECURITY-AUDIT-2026-11.md", "Repository audit at 8305cee"],
+      ["INDEX.md", "Older proof-of-reserve map and the rest of the long files"]
+    ];
+    const list = document.getElementById("list");
+    const q = document.getElementById("q");
+    function render() {
+      const needle = q.value.trim().toLowerCase();
+      list.replaceChildren();
+      for (const [href, blurb] of docs) {
+        if (needle && !`${href} ${blurb}`.toLowerCase().includes(needle)) continue;
+        const a = document.createElement("a");
+        a.href = href;
+        a.append(href);
+        const s = document.createElement("span");
+        s.textContent = blurb;
+        a.append(s);
+        list.append(a);
+      }
+    }
+    q.addEventListener("input", render);
+    render();
+  </script>
 </body>
 </html>
