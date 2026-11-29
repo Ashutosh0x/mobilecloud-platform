@@ -59,6 +59,7 @@ on testnet on 2026-11-21 — including live rejections of six attack classes.
 | [CLOUDSHELL.md](CLOUDSHELL.md) | The tri-modal terminal: Android app, browser CloudShell, SSH; credential model, web preview, file transfer, session durability |
 | [DOMAIN-CONFIGURATION-UI-UX-2026.md](DOMAIN-CONFIGURATION-UI-UX-2026.md) | Domain configuration UX across the web console and Android app: DNS provider auto-detection, verification, SSL/TLS lifecycle, real-time sync, and the state/error matrix |
 | [DOMAINS.md](DOMAINS.md) | Honest status ledger for the domain configuration lifecycle: what is implemented per phase, what is not, and how to verify it |
+| [CHAINS.md](CHAINS.md) | Live read-only Stellar (Soroban) and XRP Ledger (Clio) mainnet chain health: the endpoints and methods, the refresh cadence, the status semantics, and the trading-readiness boundary |
 | [AUTH.md](AUTH.md) | Unified authentication: passkeys, Login with MobileCloud, CLI device and PKCE grants, scoped sessions, refresh rotation, audit and login risk |
 | [ORIGINS.md](ORIGINS.md) | Trusted origins, relying party IDs and reverse proxies: the origin allowlist, WebAuthn RP IDs, tunnels and troubleshooting |
 | [GAP-AUDIT-2026-11.md](GAP-AUDIT-2026-11.md) | The P1–P22 gap audit and its closure status: what was fixed in code, what needs a credential, a device or a decision |

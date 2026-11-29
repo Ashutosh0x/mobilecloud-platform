@@ -39,6 +39,7 @@
   * [GitHub](GITHUB-INTEGRATION.md)
   * [FurlPay](FURLPAY-INTEGRATION.md)
   * [Domains](DOMAINS.md)
+  * [Chain health](CHAINS.md)
 
 * **Operations and security**
   * [Operations](operations/README.md)

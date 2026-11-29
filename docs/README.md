@@ -23,6 +23,7 @@ FurlPay is a separate product. This repository can be its OpenID provider when t
 | Edge shield | The crate is not mounted. |
 | DNS authority | A separate server. The console does not start it. |
 | Proof of reserve | Unverified unless signer keys are configured and the quorum checks. Not a custody attestation. The contract evidence is Stellar testnet. |
+| Chain health | Read-only Stellar (Soroban) and XRP Ledger (Clio) mainnet probes: the ledger height and server state each endpoint returned, beside a host round-trip latency. See [CHAINS.md](CHAINS.md). |
 | Trading engine | Paper only. |
 | CloudShell API | Fixed commands: help, whoami, projects, deployments, metrics, zones. Not a host shell. |
 

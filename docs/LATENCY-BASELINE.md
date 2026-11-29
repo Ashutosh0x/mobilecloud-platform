@@ -87,3 +87,20 @@ The script signs in with the demo account, walks every API route and every
 console page against each instance and the tunnel, and prints the status, the
 latency and the response size for each one, followed by the p50/p95/max
 summary per target.
+
+## 6. Chain probe round trips (mainnet)
+
+The overview and the **Chains** page also measure two public mainnet RPC
+endpoints. These are **not** console endpoints: they are outbound request round
+trips from this host to Stellar Soroban RPC and the XRP Ledger Clio cluster,
+recorded here only so a regression is visible. See [CHAINS.md](CHAINS.md) for
+the full description.
+
+| Target | Method | Observed round trip |
+|:--|:--|--:|
+| `mainnet.sorobanrpc.com` | `getLatestLedger` | 492 ms |
+| `xrplcluster.com` | `server_info` | 402 ms |
+
+These are **single observations** from the development host on 2026-11-29, not a
+p50/p95 baseline. The probe returns the ledger height and server state it read
+and marks a reading older than 60 seconds *stale* rather than healthy.

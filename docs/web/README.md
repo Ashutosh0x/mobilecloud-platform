@@ -19,6 +19,6 @@ npm run dev
 
 Authentication: session cookie `mc_session`, CSRF header on writes, roles `owner`, `member`, and `viewer`. A viewer cannot call the Network writes.
 
-The HTTP API is one handler, `lib/server/api.ts`. Routes include auth, projects, deployments, domains, functions, workflows, webhooks, and the ecosystem routes `dns/zones`, `dns/records`, `health`, `pops`, `cache`, `fleet`, `ledger`, and `compliance`. A route that is not in that file does not exist. Read the handler before adding a client call.
+The HTTP API is one handler, `lib/server/api.ts`. Routes include auth, projects, deployments, domains, functions, workflows, webhooks, and the ecosystem routes `dns/zones`, `dns/records`, `health`, `pops`, `cache`, `fleet`, `ledger`, `compliance`, and `blockchain/latency`. A route that is not in that file does not exist. Read the handler before adding a client call.
 
-Longer notes: [../AUTH.md](../AUTH.md), [../ORIGINS.md](../ORIGINS.md), [../REALTIME-SYNC.md](../REALTIME-SYNC.md), [../DOMAINS.md](../DOMAINS.md).
+Longer notes: [../AUTH.md](../AUTH.md), [../ORIGINS.md](../ORIGINS.md), [../REALTIME-SYNC.md](../REALTIME-SYNC.md), [../DOMAINS.md](../DOMAINS.md), [../CHAINS.md](../CHAINS.md).
