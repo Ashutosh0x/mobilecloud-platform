@@ -66,6 +66,27 @@ data class HostInfo(
 data class Billing(val plan: String, val provider: String?, val charged: Boolean, val detail: String)
 data class Capability(val name: String, val state: String, val detail: String)
 
+data class SubsystemHealth(
+    val id: String,
+    val label: String,
+    val status: String,
+    val detail: String,
+    val latencyMs: Long?,
+)
+data class HealthReport(val checkedAt: Long, val status: String, val subsystems: List<SubsystemHealth>)
+data class RegionEndpoint(
+    val id: String,
+    val regionId: String,
+    val name: String,
+    val country: String?,
+    val continent: String?,
+    val healthy: Boolean?,
+    val latencyMs: Long?,
+    val checkedAt: Long?,
+)
+data class GlobalOperations(val health: HealthReport?, val regions: List<RegionEndpoint>?)
+data class ProofOfReserve(val verified: Boolean, val status: String, val reason: String)
+
 data class FirewallRule(
     val id: String, val name: String, val action: String, val matchKey: String,
     val matchOp: String, val matchValue: String, val headerName: String?,
@@ -130,6 +151,7 @@ data class Snapshot(
     val webhooks: List<WebhookRow>,
     val protection: Protection,
     val identity: List<Capability>,
+    val por: ProofOfReserve,
 )
 
 /* ----------------------------- JSON helpers ----------------------------- */
@@ -246,6 +268,26 @@ private fun parseSession(o: JSONObject) = SessionRow(o.s("id"), o.s("userAgent")
 private fun parseToken(o: JSONObject) = TokenRow(o.s("id"), o.s("name"), o.s("prefix"), o.l("createdAt"), o.ln("expiresAt"), o.ln("lastUsed"))
 private fun parseWebhook(o: JSONObject) = WebhookRow(o.s("id"), o.s("url"), o.s("events"), o.l("createdAt"))
 private fun parseProtection(o: JSONObject?) = Protection(o?.b("required") ?: false, o?.b("unlocked", true) ?: true)
+private fun parsePor(o: JSONObject?) = ProofOfReserve(
+    verified = o?.b("verified") ?: false,
+    status = o?.s("status", "unverified") ?: "unverified",
+    reason = o?.s("reason", "No proof-of-reserve attestation has been recorded.")
+        ?: "No proof-of-reserve attestation has been recorded.",
+)
+fun parseHealthReport(o: JSONObject) = HealthReport(
+    o.l("checkedAt"),
+    o.s("status", "unknown"),
+    o.arr("subsystems").map { row ->
+        SubsystemHealth(row.s("id"), row.s("label"), row.s("status", "unknown"), row.s("detail"), row.ln("latencyMs"))
+    },
+)
+fun parseRegionEndpoints(o: JSONObject): List<RegionEndpoint> = o.arr("pops").map { row ->
+    RegionEndpoint(
+        row.s("id"), row.s("regionId"), row.s("name"), row.sn("country"), row.sn("continent"),
+        if (!row.has("healthy") || row.isNull("healthy")) null else row.b("healthy"),
+        row.ln("latencyMs"), row.ln("checkedAt"),
+    )
+}
 
 fun parseSnapshot(o: JSONObject) = Snapshot(
     user = o.obj("user")?.let(::parseUser),
@@ -274,6 +316,7 @@ fun parseSnapshot(o: JSONObject) = Snapshot(
     webhooks = o.arr("webhooks").map(::parseWebhook),
     protection = parseProtection(o.obj("protection")),
     identity = o.arr("identity").map(::parseCapability),
+    por = parsePor(o.obj("por")),
 )
 
 fun parseAnalytics(o: JSONObject) = Analytics(

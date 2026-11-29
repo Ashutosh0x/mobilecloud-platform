@@ -943,6 +943,25 @@ function migrate(db: DatabaseSync) {
       INSERT INTO control_plane_migrations (version) VALUES (12);
     `);
   }
+  if (!db.prepare("SELECT 1 FROM control_plane_migrations WHERE version = 13").get()) {
+    addColumns(db, "requests", { ip: "TEXT", method: "TEXT" });
+    db.exec(`
+      CREATE INDEX IF NOT EXISTS idx_firewall_events_owner_at ON firewall_events (owner_id, at);
+      INSERT INTO control_plane_migrations (version) VALUES (13);
+    `);
+  }
+  if (!db.prepare("SELECT 1 FROM control_plane_migrations WHERE version = 14").get()) {
+    addColumns(db, "firewall_rules", { priority: "INTEGER NOT NULL DEFAULT 100" });
+    addColumns(db, "firewall_events", { method: "TEXT", request_id: "TEXT" });
+    addColumns(db, "requests", { request_id: "TEXT" });
+    db.exec(`
+      CREATE INDEX IF NOT EXISTS idx_firewall_rules_owner_priority
+        ON firewall_rules (owner_id, priority, created_at);
+      CREATE INDEX IF NOT EXISTS idx_firewall_events_owner_rule_ip_at
+        ON firewall_events (owner_id, rule_id, ip, at);
+      INSERT INTO control_plane_migrations (version) VALUES (14);
+    `);
+  }
 }
 
 /** Adds a column only when the table does not already have it. */

@@ -32,19 +32,19 @@ export function SecurityScorePanel() {
   const skipped = result.checks.filter((check) => check.skipped);
 
   return (
-    <article className="panel">
+    <article className="panel security-score-panel">
       <div className="panel-head">
         <h3><Icon name="shield" size={18} /> Security score</h3>
         <span className="sub">Window: last 24 hours</span>
       </div>
-      <div style={{ display: "grid", gridTemplateColumns: "minmax(200px, 260px) 1fr", gap: 22, alignItems: "start" }}>
+      <div className="security-score-grid">
         <SecurityScoreRing
           score={result.score}
           caption={`Weighted over ${result.measuredWeight} of 100 points — ${skipped.length} check${skipped.length === 1 ? "" : "s"} could not be measured.`}
         />
         <div style={{ display: "grid", gap: 10 }}>
           {result.checks.map((check) => (
-            <div key={check.id} style={{ display: "flex", alignItems: "center", gap: 9, fontSize: 13 }}>
+            <div key={check.id} className="security-score-check">
               <span style={{ color: check.skipped ? "var(--faint)" : check.ok ? "var(--green)" : "var(--amber)", display: "inline-flex" }}>
                 <Icon name={check.skipped ? "gauge" : check.ok ? "check" : "warning"} size={16} />
               </span>
@@ -53,7 +53,7 @@ export function SecurityScorePanel() {
               <span className="sub" style={{ width: 34, textAlign: "right" }}>{check.skipped ? "—" : `${check.weight}p`}</span>
             </div>
           ))}
-          <p className="sub">
+          <p className="sub security-score-footnote">
             The score describes this console account, not a global edge posture. It is computed from the checks above and
             nothing else.
           </p>

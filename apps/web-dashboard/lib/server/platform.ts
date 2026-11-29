@@ -3,6 +3,7 @@ import { isIP } from "node:net";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { newId } from "./db.ts";
+import { lookupGeo } from "./geo.ts";
 
 const EXEMPT = new Set(["overview", "metrics", "analytics", "events", "vitals", "host", "search"]);
 
@@ -24,6 +25,53 @@ export function observedJa4(req: Request) {
   return JA4.test(header) ? header.toLowerCase() : null;
 }
 
+type IpNumber = { bits: 32 | 128; value: bigint };
+
+function ipNumber(address: string): IpNumber | null {
+  const version = isIP(address);
+  if (version === 4) {
+    const value = address.split(".").reduce((total, part) => (total << BigInt(8)) | BigInt(part), BigInt(0));
+    return { bits: 32, value };
+  }
+  if (version !== 6 || address.includes("%")) return null;
+
+  let input = address.toLowerCase();
+  const dotted = input.match(/(?:^|:)(\d{1,3}(?:\.\d{1,3}){3})$/);
+  if (dotted) {
+    const ipv4 = ipNumber(dotted[1]);
+    if (!ipv4) return null;
+    const high = Number((ipv4.value >> BigInt(16)) & BigInt(0xffff)).toString(16);
+    const low = Number(ipv4.value & BigInt(0xffff)).toString(16);
+    input = `${input.slice(0, -dotted[1].length)}${high}:${low}`;
+  }
+
+  const halves = input.split("::");
+  if (halves.length > 2) return null;
+  const left = halves[0] ? halves[0].split(":") : [];
+  const right = halves.length === 2 && halves[1] ? halves[1].split(":") : [];
+  const groups = [...left, ...right];
+  if (groups.some((group) => !/^[\da-f]{1,4}$/.test(group))) return null;
+  if (halves.length === 1 && groups.length !== 8) return null;
+  if (halves.length === 2 && groups.length >= 8) return null;
+  const expanded = halves.length === 2
+    ? [...left, ...Array(8 - groups.length).fill("0"), ...right]
+    : groups;
+  const value = expanded.reduce((total, group) => (total << BigInt(16)) | BigInt(`0x${group}`), BigInt(0));
+  return { bits: 128, value };
+}
+
+export function isValidIpCidr(value: string) {
+  const [network, prefixText, ...extra] = value.trim().split("/");
+  const parsed = ipNumber(network ?? "");
+  const prefix = Number(prefixText);
+  return extra.length === 0
+    && Boolean(parsed)
+    && /^\d+$/.test(prefixText ?? "")
+    && Number.isInteger(prefix)
+    && prefix >= 0
+    && prefix <= (parsed?.bits ?? 0);
+}
+
 function matches(rule: Rule, req: Request, path: string) {
   let subject = "";
   if (rule.match_key === "path") subject = `/${path}`;
@@ -32,9 +80,11 @@ function matches(rule: Rule, req: Request, path: string) {
   else if (rule.match_key === "ja4") subject = observedJa4(req) ?? "";
   else if (rule.match_key === "user_agent") subject = req.headers.get("user-agent") ?? "";
   else if (rule.match_key === "host") subject = req.headers.get("host") ?? "";
+  else if (rule.match_key === "method") subject = req.method.toUpperCase();
   else return false;
   if (!subject) return false;
-  const expected = rule.match_key === "ja4" ? rule.match_value.toLowerCase() : rule.match_value;
+  if (rule.match_op === "cidr") return rule.match_key === "ip" && ipInCidr(subject, rule.match_value);
+  const expected = rule.match_key === "ja4" ? rule.match_value.toLowerCase() : rule.match_key === "method" ? rule.match_value.toUpperCase() : rule.match_value;
   if (rule.match_op === "equals") return subject === expected;
   if (rule.match_op === "starts_with") return subject.startsWith(expected);
   if (rule.match_op === "contains") return subject.toLowerCase().includes(expected.toLowerCase());
@@ -52,12 +102,19 @@ type Rule = {
   limit_count: number | null;
   window_sec: number | null;
   enabled: number;
+  priority: number;
 };
 
-export function inspectRequest(db: DatabaseSync, owner: string, req: Request, path: string): { status: number; error: string } | null {
+export function inspectRequest(
+  db: DatabaseSync,
+  owner: string,
+  req: Request,
+  path: string,
+  requestId = newId(),
+): { status: number; error: string } | null {
   if (EXEMPT.has(path) || path.startsWith("firewall") || path.startsWith("auth/")) return null;
   const rules = db.prepare(
-    "SELECT id, name, action, match_key, match_op, match_value, header_name, limit_count, window_sec, enabled FROM firewall_rules WHERE owner_id = ? AND enabled = 1",
+    "SELECT id, name, action, match_key, match_op, match_value, header_name, limit_count, window_sec, enabled, priority FROM firewall_rules WHERE owner_id = ? AND enabled = 1 ORDER BY priority ASC, created_at ASC",
   ).all(owner) as Rule[];
   for (const rule of rules) {
     if (!matches(rule, req, path)) continue;
@@ -68,75 +125,165 @@ export function inspectRequest(db: DatabaseSync, owner: string, req: Request, pa
         "SELECT COUNT(*) AS n FROM firewall_events WHERE owner_id = ? AND rule_id = ? AND ip = ? AND at >= ?",
       ).get(owner, rule.id, ip, Date.now() - windowMs) as { n: number };
       db.prepare(
-        "INSERT INTO firewall_events (id, owner_id, rule_id, action, path, ip, at, user_agent, host, ja4) VALUES (?, ?, ?, 'rate_limit', ?, ?, ?, ?, ?, ?)",
-      ).run(newId(), owner, rule.id, `/${path}`, ip, Date.now(), req.headers.get("user-agent")?.slice(0, 180) ?? null, req.headers.get("host"), observedJa4(req));
+        "INSERT INTO firewall_events (id, owner_id, rule_id, action, path, ip, at, user_agent, host, ja4, method, request_id) VALUES (?, ?, ?, 'rate_limit', ?, ?, ?, ?, ?, ?, ?, ?)",
+      ).run(newId(), owner, rule.id, `/${path}`, ip, Date.now(), req.headers.get("user-agent")?.slice(0, 180) ?? null, req.headers.get("host"), observedJa4(req), req.method.slice(0, 16), requestId);
       if (count.n + 1 > (rule.limit_count ?? 60)) {
         return { status: 429, error: `Rate limit "${rule.name}" exceeded` };
       }
       continue;
     }
     db.prepare(
-      "INSERT INTO firewall_events (id, owner_id, rule_id, action, path, ip, at, user_agent, host, ja4) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-    ).run(newId(), owner, rule.id, rule.action, `/${path}`, ip, Date.now(), req.headers.get("user-agent")?.slice(0, 180) ?? null, req.headers.get("host"), observedJa4(req));
+      "INSERT INTO firewall_events (id, owner_id, rule_id, action, path, ip, at, user_agent, host, ja4, method, request_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    ).run(newId(), owner, rule.id, rule.action, `/${path}`, ip, Date.now(), req.headers.get("user-agent")?.slice(0, 180) ?? null, req.headers.get("host"), observedJa4(req), req.method.slice(0, 16), requestId);
     if (rule.action === "deny") return { status: 403, error: `Blocked by firewall rule "${rule.name}"` };
+    if (rule.action === "allow") return null;
   }
   return null;
 }
 
 export function listRules(db: DatabaseSync, owner: string) {
   return db.prepare(
-    "SELECT id, name, action, match_key AS matchKey, match_op AS matchOp, match_value AS matchValue, header_name AS headerName, limit_count AS limitCount, window_sec AS windowSec, enabled, created_at AS createdAt FROM firewall_rules WHERE owner_id = ? ORDER BY created_at DESC",
+    "SELECT id, name, action, match_key AS matchKey, match_op AS matchOp, match_value AS matchValue, header_name AS headerName, limit_count AS limitCount, window_sec AS windowSec, enabled, priority, created_at AS createdAt FROM firewall_rules WHERE owner_id = ? ORDER BY priority ASC, created_at ASC",
   ).all(owner);
 }
 
 export function listFirewallEvents(db: DatabaseSync, owner: string) {
   return db.prepare(
-    "SELECT id, rule_id AS ruleId, action, path, ip, at, user_agent AS userAgent, host, ja4 FROM firewall_events WHERE owner_id = ? ORDER BY at DESC LIMIT 50",
+    `SELECT e.id, e.rule_id AS ruleId, r.name AS ruleName, e.action, e.path, e.ip, e.at,
+            e.user_agent AS userAgent, e.host, e.ja4, e.method, e.request_id AS requestId
+     FROM firewall_events e
+     LEFT JOIN firewall_rules r ON r.owner_id = e.owner_id AND r.id = e.rule_id
+     WHERE e.owner_id = ? ORDER BY e.at DESC LIMIT 100`,
   ).all(owner);
 }
 
-export function trafficSummary(db: DatabaseSync, owner: string) {
-  const since = Date.now() - 24 * 3600 * 1000;
-  const hour = 3600 * 1000;
-  const rows = db.prepare(
-    "SELECT path, status, at, user_agent AS userAgent, ja4 FROM requests WHERE owner_id = ? AND at >= ?",
-  ).all(owner, since) as { path: string; status: number; at: number; userAgent: string | null; ja4: string | null }[];
-  const events = db.prepare(
-    "SELECT action FROM firewall_events WHERE owner_id = ? AND at >= ?",
-  ).all(owner, since) as { action: string }[];
-  const buckets = new Map<number, number>();
-  const paths = new Map<string, number>();
-  const agents = new Map<string, number>();
-  const ja4s = new Map<string, number>();
-  const crawlers = new Map<string, number>();
-  for (const row of rows) {
-    const start = Math.floor(row.at / hour) * hour;
-    buckets.set(start, (buckets.get(start) ?? 0) + 1);
-    paths.set(row.path, (paths.get(row.path) ?? 0) + 1);
-    if (row.userAgent) agents.set(row.userAgent, (agents.get(row.userAgent) ?? 0) + 1);
-    if (row.ja4) ja4s.set(row.ja4, (ja4s.get(row.ja4) ?? 0) + 1);
-    for (const token of CRAWLERS) {
-      if (row.userAgent?.includes(token)) crawlers.set(token, (crawlers.get(token) ?? 0) + 1);
+const WINDOWS = { "1h": 3600_000, "24h": 86_400_000, "7d": 7 * 86_400_000, "30d": 30 * 86_400_000 } as const;
+export type TrafficWindow = keyof typeof WINDOWS;
+
+function bucketSize(window: TrafficWindow) {
+  if (window === "1h") return 5 * 60_000;
+  if (window === "24h") return 3600_000;
+  if (window === "7d") return 6 * 3600_000;
+  return 86_400_000;
+}
+
+function emptyBucket() {
+  return { requests: 0, allowed: 0, denied: 0, logged: 0, rateLimited: 0 };
+}
+
+export function trafficSummary(db: DatabaseSync, owner: string, window: TrafficWindow = "24h") {
+  const now = Date.now();
+  const since = now - WINDOWS[window];
+  const size = bucketSize(window);
+  const bucketRows = db.prepare(`
+    SELECT CAST(at / ? AS INTEGER) * ? AS start,
+           COUNT(*) AS requests,
+           SUM(CASE WHEN status < 400 AND status != 429 THEN 1 ELSE 0 END) AS allowed,
+           SUM(CASE WHEN status = 429 THEN 1 ELSE 0 END) AS rateLimited
+    FROM requests
+    WHERE owner_id = ? AND at >= ?
+    GROUP BY start
+  `).all(size, size, owner, since) as { start: number; requests: number; allowed: number; rateLimited: number }[];
+  const buckets = new Map<number, ReturnType<typeof emptyBucket>>();
+  const first = Math.floor(since / size) * size;
+  for (let start = first; start <= now; start += size) buckets.set(start, emptyBucket());
+  let requests = 0;
+  let allowed = 0;
+  let rateLimited = 0;
+  for (const row of bucketRows) {
+    const bucket = buckets.get(row.start) ?? emptyBucket();
+    bucket.requests = Number(row.requests);
+    bucket.allowed = Number(row.allowed ?? 0);
+    bucket.rateLimited = Number(row.rateLimited ?? 0);
+    buckets.set(row.start, bucket);
+    requests += bucket.requests;
+    allowed += bucket.allowed;
+    rateLimited += bucket.rateLimited;
+  }
+
+  const eventRows = db.prepare(`
+    SELECT action, CAST(at / ? AS INTEGER) * ? AS start, COUNT(*) AS count
+    FROM firewall_events
+    WHERE owner_id = ? AND at >= ?
+    GROUP BY action, start
+  `).all(size, size, owner, since) as { action: string; start: number; count: number }[];
+  let denied = 0;
+  let logged = 0;
+  for (const event of eventRows) {
+    const bucket = buckets.get(event.start) ?? emptyBucket();
+    buckets.set(event.start, bucket);
+    if (event.action === "deny") {
+      denied += Number(event.count);
+      bucket.denied += Number(event.count);
+    } else if (event.action === "log") {
+      logged += Number(event.count);
+      bucket.logged += Number(event.count);
     }
   }
-  const rank = (map: Map<string, number>) => [...map.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([value, count]) => ({ value, count }));
+  const rank = (column: "path" | "user_agent" | "ja4" | "ip") => {
+    const where = column === "ip" ? "AND ip IS NOT NULL AND ip != 'unknown'"
+      : column === "ja4" ? "AND ja4 IS NOT NULL"
+        : column === "user_agent" ? "AND user_agent IS NOT NULL" : "";
+    return db.prepare(`
+      SELECT ${column === "user_agent" ? "user_agent" : column} AS value, COUNT(*) AS count
+      FROM requests
+      WHERE owner_id = ? AND at >= ? ${where}
+      GROUP BY value
+      ORDER BY count DESC, value ASC
+      LIMIT 100
+    `).all(owner, since) as { value: string; count: number }[];
+  };
+  const topIps = rank("ip").map((row) => {
+    const geo = lookupGeo(row.value);
+    return geo ? { ...row, country: geo.country } : row;
+  });
+  const distributionTotals = {
+    path: requests,
+    ip: Number(db.prepare("SELECT COUNT(*) AS count FROM requests WHERE owner_id = ? AND at >= ? AND ip IS NOT NULL AND ip != 'unknown'").get(owner, since)?.count ?? 0),
+    user_agent: Number(db.prepare("SELECT COUNT(*) AS count FROM requests WHERE owner_id = ? AND at >= ? AND user_agent IS NOT NULL").get(owner, since)?.count ?? 0),
+    ja4: Number(db.prepare("SELECT COUNT(*) AS count FROM requests WHERE owner_id = ? AND at >= ? AND ja4 IS NOT NULL").get(owner, since)?.count ?? 0),
+  };
+  const crawlerTokens = CRAWLERS.map((token) => ({
+    value: token,
+    count: Number(db.prepare(`
+      SELECT COUNT(*) AS count FROM requests
+      WHERE owner_id = ? AND at >= ? AND instr(lower(user_agent), lower(?)) > 0
+    `).get(owner, since, token)?.count ?? 0),
+  })).filter((row) => row.count > 0);
   return {
-    window: "24h" as const,
-    requests: rows.length,
-    denied: events.filter((event) => event.action === "deny").length,
-    logged: events.filter((event) => event.action === "log").length,
-    rateLimited: events.filter((event) => event.action === "rate_limit").length,
-    buckets: [...buckets.entries()].sort((a, b) => a[0] - b[0]).map(([start, requests]) => ({ start, requests })),
-    topPaths: rank(paths),
-    topAgents: rank(agents),
-    topJa4: rank(ja4s),
-    crawlerTokens: rank(crawlers),
+    window,
+    requests,
+    allowed,
+    denied,
+    challenged: null as null,
+    logged,
+    rateLimited,
+    buckets: [...buckets.entries()].sort((a, b) => a[0] - b[0]).map(([start, bucket]) => ({ start, ...bucket })),
+    topPaths: rank("path"),
+    topAgents: rank("user_agent"),
+    topJa4: rank("ja4"),
+    topIps,
+    distributionTotals,
+    crawlerTokens,
     notes: [
-      "Counts are API calls this server stored for your account. They are not edge traffic.",
+      "Counts are API requests stored by this control-plane process. This is not internet-wide or upstream edge traffic.",
+      "Allowed is a stored status below 400. Denied is a firewall deny event. Rate limited is a stored HTTP 429.",
+      "Challenge is not implemented, so that figure stays empty.",
       "JA4 rows appear only when the request included an x-ja4-fingerprint header with JA4 shape.",
-      "ASN, country, and bot scores are not measured.",
+      "A country appears on an IP only when the local geoip.csv contains that network. ASN is not measured.",
+      "Crawler rows are names found inside User-Agent. This process does not score bots.",
     ],
   };
+}
+
+function ipInCidr(address: string, cidr: string) {
+  const [network, prefixText] = cidr.split("/");
+  const ip = ipNumber(address);
+  const base = ipNumber(network ?? "");
+  const prefix = Number(prefixText);
+  if (!ip || !base || ip.bits !== base.bits || !Number.isInteger(prefix) || prefix < 0 || prefix > ip.bits) return false;
+  const mask = prefix === 0 ? BigInt(0) : ((BigInt(1) << BigInt(prefix)) - BigInt(1)) << BigInt(ip.bits - prefix);
+  return (ip.value & mask) === (base.value & mask);
 }
 
 function percentile(sorted: number[], p: number) {

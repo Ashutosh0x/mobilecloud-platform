@@ -18,11 +18,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Text
+import androidx.compose.ui.graphics.Color
+import com.mobilecloud.ui.theme.AppFonts
 import com.mobilecloud.ui.theme.PrimaryCyan
-import com.mobilecloud.ui.theme.Background
 import com.mobilecloud.ui.theme.SurfaceElevated
 import com.mobilecloud.ui.theme.TextPrimary
 import com.mobilecloud.ui.theme.TextSecondary
@@ -62,9 +64,11 @@ fun EmptyState(
             Spacer(modifier = Modifier.height(16.dp))
             Button(
                 onClick = onCta,
-                colors = ButtonDefaults.buttonColors(containerColor = PrimaryCyan, contentColor = Background),
+                shape = RoundedCornerShape(9999.dp),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color.Black),
             ) {
-                Text(ctaLabel, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Text(ctaLabel, fontFamily = AppFonts.Sans, fontSize = 14.sp, fontWeight = FontWeight.Medium, letterSpacing = (-0.15).sp)
             }
         }
     }

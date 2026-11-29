@@ -25,6 +25,9 @@ const RANGES: RangeKey[] = ["1h", "24h", "7d", "30d"];
 export function HomeDashboard() {
   const { state, setRange, call, setToast } = useCloud();
   const [health, setHealth] = useState<HealthReport | null>(null);
+  const [regions, setRegions] = useState<RegionEndpoint[] | null>(null);
+  const [blockchainHealth, setBlockchainHealth] = useState<BlockchainHealthReport | null>(null);
+  const [blockchainProbeError, setBlockchainProbeError] = useState(false);
 
   const loadHealth = useCallback(async () => {
     try {
@@ -34,11 +37,35 @@ export function HomeDashboard() {
     }
   }, []);
 
+  const loadRegions = useCallback(async () => {
+    try {
+      const ecosystem = await request("ecosystem") as EcosystemSnapshot;
+      setRegions(ecosystem.pops);
+    } catch {
+      setRegions(null);
+    }
+  }, []);
+
+  const loadBlockchainHealth = useCallback(async () => {
+    try {
+      setBlockchainHealth(await request("blockchain/latency") as BlockchainHealthReport);
+      setBlockchainProbeError(false);
+    } catch {
+      setBlockchainProbeError(true);
+    }
+  }, []);
+
   useEffect(() => {
     void loadHealth();
-    const timer = setInterval(() => { void loadHealth(); }, 20000);
+    void loadRegions();
+    void loadBlockchainHealth();
+    const timer = setInterval(() => {
+      void loadHealth();
+      void loadRegions();
+      void loadBlockchainHealth();
+    }, 20000);
     return () => clearInterval(timer);
-  }, [loadHealth]);
+  }, [loadHealth, loadRegions, loadBlockchainHealth]);
 
   const q = state.query.trim().toLowerCase();
   const projects = state.projects.filter((p) => !q || p.name.includes(q));
@@ -80,6 +107,17 @@ export function HomeDashboard() {
       </div>
 
       <HealthBanner report={health} onRefresh={() => void loadHealth()} />
+      <BlockchainLatencyPanel
+        report={blockchainHealth}
+        probeError={blockchainProbeError}
+        onRefresh={() => void loadBlockchainHealth()}
+      />
+      <GlobalOperations
+        health={health}
+        regions={regions}
+        porVerified={state.por.verified}
+        porReason={state.por.reason}
+      />
 
       <section className="stats" style={{ marginTop: 16 }}>
         <TrendCard
@@ -240,7 +278,188 @@ export function HomeDashboard() {
   );
 }
 
+function GlobalOperations({
+  health,
+  regions,
+  porVerified,
+  porReason,
+}: {
+  health: HealthReport | null;
+  regions: RegionEndpoint[] | null;
+  porVerified: boolean;
+  porReason: string;
+}) {
+  const now = Date.now();
+  return (
+    <section className="grid-2" style={{ marginTop: 16 }}>
+      <article className="panel">
+        <div className="panel-head">
+          <h3>Regional endpoints</h3>
+          <Link href="/regions">Manage regions</Link>
+        </div>
+        <p className="sub">Configured endpoints are not proof of a deployed MobileCloud PoP. Latency is shown only for recent probes.</p>
+        {regions === null ? (
+          <p className="empty">Region inventory is unavailable.</p>
+        ) : regions.length === 0 ? (
+          <div className="list-row" style={{ gridTemplateColumns: "1fr auto" }}>
+            <div><div className="name">No endpoints configured</div><div className="sub">Mumbai, Singapore, Frankfurt and Virginia are not assumed to be deployed.</div></div>
+            <span className="badge">Not deployed</span>
+          </div>
+        ) : regions.map((region) => {
+          const probeAge = region.checkedAt == null ? null : now - region.checkedAt;
+          const probeFresh = probeAge != null && probeAge >= 0 && probeAge <= 5 * 60 * 1000;
+          const status = region.checkedAt == null
+            ? "Not checked"
+            : !probeFresh
+              ? "Probe stale"
+            : region.healthy === true
+              ? "Live probe healthy"
+              : region.healthy === false
+                ? "Degraded"
+                : "Configured · unverified";
+          const badge = region.checkedAt == null || (probeFresh && region.healthy == null)
+            ? "badge"
+            : !probeFresh
+              ? "badge warn"
+              : region.healthy
+                ? "badge ok"
+                : "badge bad";
+          return (
+            <div key={region.id} className="list-row" style={{ gridTemplateColumns: "1fr auto" }}>
+              <div>
+                <div className="name">{region.name}</div>
+                <div className="sub">{region.country ?? "Country not set"} · {region.continent ?? "Continent not set"} · endpoint configured</div>
+              </div>
+              <span className={badge}>{status}{probeFresh && region.latencyMs != null ? ` · ${region.latencyMs} ms` : ""}</span>
+            </div>
+          );
+        })}
+      </article>
+
+      <article className="panel">
+        <div className="panel-head"><h3>Service readiness</h3><Link href="/observability">Observability</Link></div>
+        {(health?.subsystems ?? []).map((entry) => {
+          const label = entry.status === "healthy"
+            ? "Live probe healthy"
+            : entry.status === "unconfigured"
+              ? "Not deployed"
+              : entry.status === "degraded"
+                ? "Degraded"
+                : "Down";
+          const badge = entry.status === "healthy" ? "badge ok" : entry.status === "down" ? "badge bad" : entry.status === "degraded" ? "badge warn" : "badge";
+          return (
+            <div key={entry.id} className="list-row" style={{ gridTemplateColumns: "1fr auto" }}>
+              <div><div className="name">{entry.label}</div><div className="sub">{entry.detail}</div></div>
+              <span className={badge}>{label}{entry.latencyMs == null ? "" : ` · ${entry.latencyMs} ms`}</span>
+            </div>
+          );
+        })}
+        {!health && <p className="empty">Subsystem health has not been measured.</p>}
+        <div className="list-row" style={{ gridTemplateColumns: "1fr auto" }}>
+          <div><div className="name">Trading execution</div><div className="sub">No live execution service is connected. No simulated orders are presented as production activity.</div></div>
+          <span className="badge">Not deployed</span>
+        </div>
+        <div className="list-row" style={{ gridTemplateColumns: "1fr auto" }}>
+          <div><div className="name">Proof of Reserve</div><div className="sub">{porVerified ? "Signer quorum verified; custody and on-chain state are separate checks." : porReason}</div></div>
+          <span className={porVerified ? "badge ok" : "badge warn"}>{porVerified ? "Quorum verified" : "Unverified"}</span>
+        </div>
+      </article>
+    </section>
+  );
+}
+
 type Alert = { key: string; title: string; detail: string; tone: "warn" | "bad"; href?: string };
+
+type RegionEndpoint = {
+  id: string;
+  regionId: string;
+  name: string;
+  country: string | null;
+  continent: string | null;
+  healthy: boolean | null;
+  latencyMs: number | null;
+  checkedAt: number | null;
+};
+
+type EcosystemSnapshot = { pops: RegionEndpoint[] };
+
+type BlockchainProbe = {
+  id: "stellar" | "xrpl" | "solana" | "tron";
+  name: string;
+  network: "mainnet";
+  method: string;
+  endpoint: string;
+  status: "healthy" | "degraded" | "down";
+  latencyMs: number | null;
+  checkedAt: number;
+  detail: string;
+};
+
+type BlockchainHealthReport = {
+  checkedAt: number;
+  origin: "control_plane";
+  probes: BlockchainProbe[];
+};
+
+function BlockchainLatencyPanel({
+  report,
+  probeError,
+  onRefresh,
+}: {
+  report: BlockchainHealthReport | null;
+  probeError: boolean;
+  onRefresh: () => void;
+}) {
+  const now = Date.now();
+  const iconNames = { stellar: "stellar", xrpl: "xrp", solana: "solana", tron: "tron" } as const;
+
+  return (
+    <section className="panel" style={{ marginTop: 16 }}>
+      <div className="panel-head">
+        <div>
+          <h3>Blockchain RPC latency</h3>
+          <p className="sub">Read-only mainnet health probes · measured from this control-plane host · refreshes every 20s</p>
+        </div>
+        <button className="ghost" type="button" onClick={onRefresh}>Probe now</button>
+      </div>
+      <p className="sub">Network request latency only; it does not measure transaction inclusion, consensus, or settlement. These are not regional PoP measurements.</p>
+      {probeError && <p className="notice">The latest probe request failed. Showing the most recent observations, if available.</p>}
+      {!report ? (
+        <p className="empty">Waiting for the first live RPC probe.</p>
+      ) : (
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 10 }}>
+          {report.probes.map((probe) => {
+            const fresh = now - probe.checkedAt >= 0 && now - probe.checkedAt <= 60_000;
+            const status = fresh ? probe.status : "stale";
+            const badge = status === "healthy" ? "badge ok" : status === "down" ? "badge bad" : "badge warn";
+            const statusText = status === "healthy" ? "Healthy" : status === "down" ? "Down" : status === "stale" ? "Stale" : "Degraded";
+            const iconTone = status === "healthy" ? "var(--green)" : status === "down" ? "var(--red)" : "var(--amber)";
+            return (
+              <article key={probe.id} className="list-row" style={{ display: "block", border: "1px solid var(--border)", borderRadius: 8, padding: 12 }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 9 }}>
+                  <span className="glyph" style={{ color: probe.id === "tron" ? "#ea0029" : "var(--cyan)" }}><Icon name={iconNames[probe.id]} size={18} /></span>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div className="name">{probe.name}</div>
+                    <div className="sub">Mainnet · {probe.method}</div>
+                  </div>
+                  <span className={badge}>{statusText}</span>
+                </div>
+                <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: 8, marginTop: 12 }}>
+                  <strong style={{ fontSize: 24, color: probe.latencyMs == null ? "var(--faint)" : "var(--text)" }}>
+                    {probe.latencyMs == null ? "—" : `${probe.latencyMs} ms`}
+                  </strong>
+                  <span style={{ color: iconTone, display: "inline-flex" }}><Icon name={status === "healthy" ? "check" : status === "down" ? "cross" : "warning"} size={16} /></span>
+                </div>
+                <div className="sub">{probe.detail}</div>
+                <div className="sub">{probe.endpoint} · <ClientTime ts={probe.checkedAt} /></div>
+              </article>
+            );
+          })}
+        </div>
+      )}
+    </section>
+  );
+}
 
 /**
  * Alerts are derived from state the account already owns: domains that are not

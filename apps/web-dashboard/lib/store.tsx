@@ -9,10 +9,11 @@ export type { RangeKey };
 
 type Billing = { plan: string; provider: null; charged: false; detail: string };
 type Capability = { name: string; state: "active" | "unavailable"; detail: string };
-type FirewallRule = { id: string; name: string; action: string; matchKey: string; matchOp: string; matchValue: string; headerName: string | null; limitCount: number | null; windowSec: number | null; enabled: number };
-type FirewallEvent = { id: string; ruleId: string | null; action: string; path: string; ip: string; at: number; userAgent?: string | null; host?: string | null; ja4?: string | null };
-type TrafficRank = { value: string; count: number };
-type Traffic = { window: "24h"; requests: number; denied: number; logged: number; rateLimited: number; buckets: { start: number; requests: number }[]; topPaths: TrafficRank[]; topAgents: TrafficRank[]; topJa4: TrafficRank[]; crawlerTokens: TrafficRank[]; notes: string[] };
+type FirewallRule = { id: string; name: string; action: string; matchKey: string; matchOp: string; matchValue: string; headerName: string | null; limitCount: number | null; windowSec: number | null; enabled: number; priority: number };
+type FirewallEvent = { id: string; ruleId: string | null; ruleName?: string | null; action: string; path: string; ip: string; at: number; method?: string | null; requestId?: string | null; userAgent?: string | null; host?: string | null; ja4?: string | null };
+type TrafficRank = { value: string; count: number; country?: string };
+type TrafficBucket = { start: number; requests: number; allowed: number; denied: number; logged: number; rateLimited: number };
+type Traffic = { window: string; requests: number; allowed: number; denied: number; challenged: null; logged: number; rateLimited: number; buckets: TrafficBucket[]; topPaths: TrafficRank[]; topAgents: TrafficRank[]; topJa4: TrafficRank[]; topIps: TrafficRank[]; distributionTotals: { path: number; ip: number; user_agent: number; ja4: number }; crawlerTokens: TrafficRank[]; notes: string[] };
 type VitalMetric = { metric: string; samples: number; p75: number | null };
 type BuildRow = { id: string; project: string; target: string; status: string; note: string; createdAt: number };
 type WorkflowRow = { id: string; name: string; createdAt: number; stepCount?: number; lastRun: { status: string; note: string; at: number } | null };

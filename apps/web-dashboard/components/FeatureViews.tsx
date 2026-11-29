@@ -7,6 +7,7 @@ import { useCloud } from "@/lib/store";
 import { ClientTime, Duration } from "./Time";
 import { DomainAnnouncer, DomainDnsCard, SignalTiles, StatusPill } from "./DomainDnsCard";
 import { TimeseriesChart } from "./UiKit";
+import { TrafficBoard } from "./PlatformViews";
 
 function useFiltered<T>(rows: T[], pick: (row: T) => string) {
   const { state } = useCloud();
@@ -773,6 +774,7 @@ export function AnalyticsView() {
           <p className="sub">These are the console API calls this account made. They are not edge traffic.</p>
         </article>
       </section>
+      <TrafficBoard />
     </>
   );
 }

@@ -77,6 +77,8 @@ class ConsoleStore(
         private set
     var analytics by mutableStateOf<Analytics?>(null)
         private set
+    var globalOperations by mutableStateOf<GlobalOperations?>(null)
+        private set
     var shell by mutableStateOf(listOf(SHELL_PROMPT))
         private set
 
@@ -173,7 +175,23 @@ class ConsoleStore(
         }
     }
 
-    private data class RefreshData(val user: User, val snapshot: Snapshot, val analytics: Analytics)
+    private data class RefreshData(
+        val user: User,
+        val snapshot: Snapshot,
+        val analytics: Analytics,
+        val globalOperations: GlobalOperations,
+    )
+
+    private suspend fun <T> optionalRead(read: suspend () -> T): T? = try {
+        read()
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (failure: CloudException) {
+        if (failure.status == 401) throw failure
+        null
+    } catch (_: Exception) {
+        null
+    }
 
     private suspend fun load(client: CloudClient, requestedRange: String): RefreshData? {
         val me = client.request("auth/me")
@@ -183,13 +201,21 @@ class ConsoleStore(
         if (parseUserEnvelope(overview)?.id != account.id || overview.optJSONArray("projects") == null) invalidResponse()
         val data = client.request("analytics?range=$requestedRange")
         if (data.opt("range") != requestedRange || data.optJSONArray("points") == null || data.opt("total") !is Number) invalidResponse()
-        return RefreshData(account, parseSnapshot(overview), parseAnalytics(data))
+        val health = optionalRead { parseHealthReport(client.request("health/subsystems")) }
+        val regions = optionalRead { parseRegionEndpoints(client.request("ecosystem")) }
+        return RefreshData(
+            account,
+            parseSnapshot(overview),
+            parseAnalytics(data),
+            GlobalOperations(health, regions),
+        )
     }
 
     private fun publish(client: CloudClient, data: RefreshData) {
         user = data.user
         snapshot = data.snapshot
         analytics = data.analytics.takeIf { it.range == range }
+        globalOperations = data.globalOperations
         status = ConsoleStatus.READY
         connection = ConnectionState.CONNECTED
         connectionMethod = "Direct HTTPS"
@@ -274,6 +300,7 @@ class ConsoleStore(
         user = null
         snapshot = null
         analytics = null
+        globalOperations = null
         query = ""
         shell = listOf(SHELL_PROMPT)
         toastJob?.cancel()

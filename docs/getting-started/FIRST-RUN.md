@@ -3,7 +3,9 @@
 1. Set `MOBILECLOUD_BOOTSTRAP_PASSWORD` to a unique password of at least 12 characters.
 2. Optionally set `MOBILECLOUD_BOOTSTRAP_EMAIL`. The default is `owner@mobilecloud.local`.
 3. From `apps/web-dashboard`, run `npm ci` once, then `npm run dev`.
-4. Open `http://localhost:3210` and sign in with that email and password.
+4. Open the URL the dev script prints and sign in with that email and password. After sign-in the overview looks like this local run:
+
+![Web console overview](../images/dashboard.png)
 5. Remove the bootstrap password from the environment. The hash is already in SQLite. The process does not log the password.
 6. Add a passkey on the device page if you want one. The password remains the recovery path.
 

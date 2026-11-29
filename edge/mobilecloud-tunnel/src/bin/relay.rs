@@ -83,6 +83,11 @@ async fn main() -> Result<()> {
         public_addr: cli.listen_public,
         domain: cli.domain.clone(),
         authorized_keys: cli.authorized_keys,
+        // The relay's identity. A handshake made for another relay is refused.
+        relay_id: std::env::var("MOBILECLOUD_RELAY_ID")
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| cli.domain.clone()),
     };
 
     tracing::info!(

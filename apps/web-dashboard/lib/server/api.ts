@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { mkdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import { CSRF_COOKIE, CSRF_HEADER } from "../csrf.ts";
 import type { DnsSignal, Domain, DomainLastError, DomainPropagation, HealthSignal, RangeKey, SslSignal, User, VerificationMethod } from "../types.ts";
 import { deriveStatus } from "../domain-status.ts";
@@ -9,6 +9,7 @@ import { BUILDER_DISABLED, builderConfig, dispatchDeploy, dispatchRollback, prob
 import { ROLES, hasPermission, normalizeRole, roleFor, viewerMayMutate } from "./rbac.ts";
 import { dataRoot, isRetiredPassword, newId, openDb, tokenHash, verifyPassword } from "./db.ts";
 import { ecosystemRoute } from "./ecosystem.ts";
+import { collectBlockchainHealth } from "./blockchain-health.ts";
 import { collectAnalytics, collectHost, collectMetrics } from "./metrics.ts";
 import { collectSubsystems } from "./health.ts";
 import {
@@ -20,7 +21,7 @@ import {
   resolveOriginPolicy,
   type OriginPolicy,
 } from "./origins.ts";
-import { capabilities, collectObservability, inspectRequest, listBuilds, listDrives, listFirewallEvents, listRules, listWorkflows, observedJa4, summarizeVitals, trafficSummary } from "./platform.ts";
+import { capabilities, clientIp, collectObservability, inspectRequest, isValidIpCidr, listBuilds, listDrives, listFirewallEvents, listRules, listWorkflows, observedJa4, summarizeVitals, trafficSummary } from "./platform.ts";
 import { approveDevice, clearProtection, createToken, gateCookie, identityProviders, listNotifications, listSessions, listTokens, listWebhooks, notify, pollDevice, protectionStatus, readGate, setProtection, startDevice, unlockProtection, userFromBearer } from "./identity.ts";
 import { assessLoginRisk, geoFor, listAuthEvents, logAuthEvent } from "./audit.ts";
 import { listBuilds as listAccountBuilds, readBuild, readBuildEvents, startBuild } from "./builds.ts";
@@ -423,9 +424,9 @@ function log(ownerId: string, level: "info" | "warn" | "error", source: string, 
   }
 }
 
-function record(ownerId: string | null, path: string, status: number, started: number, req: Request) {
+function record(ownerId: string | null, path: string, status: number, started: number, req: Request, requestId: string) {
   openDb().prepare(
-    "INSERT INTO requests (id, owner_id, path, status, duration_ms, at, user_agent, host, ja4) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    "INSERT INTO requests (id, owner_id, path, status, duration_ms, at, user_agent, host, ja4, ip, method, request_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
   ).run(
     newId(),
     ownerId,
@@ -436,6 +437,9 @@ function record(ownerId: string | null, path: string, status: number, started: n
     req.headers.get("user-agent")?.slice(0, 180) ?? null,
     req.headers.get("host"),
     observedJa4(req),
+    clientIp(req),
+    req.method.slice(0, 16),
+    requestId,
   );
 }
 
@@ -675,11 +679,12 @@ function recordBuild(
 
 export async function handle(req: Request, parts: string[]): Promise<Response> {
   const started = Date.now();
+  const requestId = newId();
   const path = parts.join("/");
   let owner: string | null = null;
   let status = 200;
   try {
-    const result = await route(req, parts);
+    const result = await route(req, parts, requestId);
     owner = result.owner;
     status = result.status;
     return new Response(result.response.body, { status: result.status, headers: result.response.headers });
@@ -690,13 +695,13 @@ export async function handle(req: Request, parts: string[]): Promise<Response> {
     return json({ error: known ? (error as Error).message : "Request failed" }, status);
   } finally {
     if (owner && path !== "events" && path !== "health") {
-      try { record(owner, `/${path}`.slice(0, 180), status, started, req); }
+      try { record(owner, `/${path}`.slice(0, 180), status, started, req, requestId); }
       catch { console.warn("Control-plane request telemetry write failed"); }
     }
   }
 }
 
-async function route(req: Request, parts: string[]): Promise<{ response: Response; status: number; owner: string | null }> {
+async function route(req: Request, parts: string[], requestId: string): Promise<{ response: Response; status: number; owner: string | null }> {
   const method = req.method;
   const key = `${method} ${parts.join("/")}`;
   if (method !== "GET" && method !== "HEAD") requireOrigin(req);
@@ -2120,7 +2125,7 @@ async function route(req: Request, parts: string[]): Promise<{ response: Respons
     if (!removed) throw new RequestError(404, "Consent not found");
     return { response: json({ ok: true }), status: 200, owner };
   }
-  const blocked = inspectRequest(db, owner, req, parts.join("/"));
+  const blocked = inspectRequest(db, owner, req, parts.join("/"), requestId);
   if (blocked) {
     notify(db, owner, "firewall.denied", "Request blocked", blocked.error);
     return { response: json({ error: blocked.error }, blocked.status), status: blocked.status, owner };
@@ -2355,6 +2360,9 @@ async function route(req: Request, parts: string[]): Promise<{ response: Respons
     });
     return { response: json(report), status: 200, owner };
   }
+  if (key === "GET blockchain/latency") {
+    return { response: json(await collectBlockchainHealth()), status: 200, owner };
+  }
   if (key === "GET metrics") return { response: json(collectMetrics(db, owner, operatorMetrics)), status: 200, owner };
   if (key === "GET host") return { response: json(collectHost(operatorMetrics)), status: 200, owner };
   if (key === "GET usage") return { response: json(collectUsage(db, owner, user.plan)), status: 200, owner };
@@ -2383,6 +2391,11 @@ async function route(req: Request, parts: string[]): Promise<{ response: Respons
   }
   if (key === "GET webhook-deliveries") {
     return { response: json({ deliveries: listDeliveries(db, owner, 100) }), status: 200, owner };
+  }
+  if (parts[0] === "firewall" && parts[1] === "traffic" && method === "GET") {
+    const range = (new URL(req.url).searchParams.get("range") ?? "24h") as RangeKey;
+    if (!["1h", "24h", "7d", "30d"].includes(range)) return { response: json({ error: "Unknown range" }, 400), status: 400, owner };
+    return { response: json(trafficSummary(db, owner, range)), status: 200, owner };
   }
   if (parts[0] === "analytics" && method === "GET") {
     const range = (new URL(req.url).searchParams.get("range") ?? "24h") as RangeKey;
@@ -3218,23 +3231,112 @@ async function route(req: Request, parts: string[]): Promise<{ response: Respons
     const matchOp = str(input.matchOp);
     const matchValue = str(input.matchValue).slice(0, 200);
     if (!name || !matchValue) return { response: json({ error: "Name and match value are required" }, 400), status: 400, owner };
-    if (!["deny", "log", "rate_limit"].includes(action)) return { response: json({ error: "Unknown action" }, 400), status: 400, owner };
-    if (!["path", "ip", "header", "ja4", "user_agent", "host"].includes(matchKey) || !["equals", "starts_with", "contains"].includes(matchOp)) {
+    if (!["allow", "deny", "log", "rate_limit"].includes(action)) return { response: json({ error: "Unknown action" }, 400), status: 400, owner };
+    if (!["path", "ip", "header", "ja4", "user_agent", "host", "method"].includes(matchKey) || !["equals", "starts_with", "contains", "cidr"].includes(matchOp)) {
       return { response: json({ error: "Unknown match" }, 400), status: 400, owner };
+    }
+    if (matchOp === "cidr" && matchKey !== "ip") return { response: json({ error: "CIDR matching applies to an IP rule" }, 400), status: 400, owner };
+    if (matchOp === "cidr" && !isValidIpCidr(matchValue)) return { response: json({ error: "Enter a valid IPv4 or IPv6 CIDR range" }, 400), status: 400, owner };
+    const headerName = str(input.headerName).trim();
+    if (matchKey === "header" && !/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(headerName)) {
+      return { response: json({ error: "Enter a valid HTTP header name" }, 400), status: 400, owner };
     }
     const limitCount = action === "rate_limit" ? Math.min(10000, Math.max(1, Number(input.limitCount) || 60)) : null;
     const windowSec = action === "rate_limit" ? Math.min(86400, Math.max(1, Number(input.windowSec) || 60)) : null;
     const id = newId();
+    const priority = (db.prepare("SELECT COALESCE(MAX(priority), 0) AS max FROM firewall_rules WHERE owner_id = ?").get(owner) as { max: number }).max + 1;
     tx(db, () => {
       db.prepare(
-        "INSERT INTO firewall_rules (id, owner_id, name, action, match_key, match_op, match_value, header_name, limit_count, window_sec, enabled, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)",
-      ).run(id, owner, name, action, matchKey, matchOp, matchValue, str(input.headerName) || null, limitCount, windowSec, Date.now());
-      publish(db, owner, "configuration.updated", id, { resource: "firewall_rule", id, name, action, matchKey, matchOp, matchValue });
+        "INSERT INTO firewall_rules (id, owner_id, name, action, match_key, match_op, match_value, header_name, limit_count, window_sec, enabled, priority, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)",
+      ).run(id, owner, name, action, matchKey, matchOp, matchValue, headerName || null, limitCount, windowSec, priority, Date.now());
+      publish(db, owner, "configuration.updated", id, { resource: "firewall_rule", id, name, action, matchKey, matchOp, matchValue, priority });
     });
     log(owner, "info", "firewall", `saved rule ${name}`);
     return { response: json({ ok: true }), status: 201, owner };
   }
-  if (method === "DELETE" && parts[0] === "firewall" && parts[1]) {
+  if (method === "PATCH" && parts[0] === "firewall" && parts[1] && parts[1] !== "traffic") {
+    const input = await body(req);
+    if (input.move === "up" || input.move === "down") {
+      const rows = db.prepare(
+        "SELECT id FROM firewall_rules WHERE owner_id = ? ORDER BY priority ASC, created_at ASC",
+      ).all(owner) as { id: string }[];
+      const index = rows.findIndex((row) => row.id === parts[1]);
+      if (index < 0) return { response: json({ error: "Rule not found" }, 404), status: 404, owner };
+      const target = input.move === "up" ? index - 1 : index + 1;
+      if (target >= 0 && target < rows.length) {
+        [rows[index], rows[target]] = [rows[target], rows[index]];
+        tx(db, () => {
+          const update = db.prepare("UPDATE firewall_rules SET priority = ? WHERE owner_id = ? AND id = ?");
+          rows.forEach((row, rank) => update.run(rank + 1, owner, row.id));
+          publish(db, owner, "configuration.updated", parts[1], { resource: "firewall_rule", id: parts[1], moved: input.move });
+        });
+      }
+      return { response: json({ ok: true, rules: listRules(db, owner) }), status: 200, owner };
+    }
+    const editFields = ["name", "action", "matchKey", "matchOp", "matchValue", "headerName", "limitCount", "windowSec"];
+    const editing = editFields.some((field) => input[field] !== undefined);
+    const existing = db.prepare(
+      "SELECT name, action, match_key AS matchKey, match_op AS matchOp, match_value AS matchValue, header_name AS headerName, limit_count AS limitCount, window_sec AS windowSec FROM firewall_rules WHERE owner_id = ? AND id = ?",
+    ).get(owner, parts[1]) as {
+      name: string; action: string; matchKey: string; matchOp: string; matchValue: string;
+      headerName: string | null; limitCount: number | null; windowSec: number | null;
+    } | undefined;
+    if (!existing) return { response: json({ error: "Rule not found" }, 404), status: 404, owner };
+    const candidate = editing ? {
+      name: input.name === undefined ? existing.name : str(input.name).trim().slice(0, 80),
+      action: input.action === undefined ? existing.action : str(input.action),
+      matchKey: input.matchKey === undefined ? existing.matchKey : str(input.matchKey),
+      matchOp: input.matchOp === undefined ? existing.matchOp : str(input.matchOp),
+      matchValue: input.matchValue === undefined ? existing.matchValue : str(input.matchValue).trim().slice(0, 200),
+      headerName: input.headerName === undefined ? existing.headerName : str(input.headerName).trim(),
+      limitCount: input.limitCount === undefined ? existing.limitCount : Math.min(10000, Math.max(1, Number(input.limitCount) || 60)),
+      windowSec: input.windowSec === undefined ? existing.windowSec : Math.min(86400, Math.max(1, Number(input.windowSec) || 60)),
+    } : null;
+    if (candidate) {
+      if (!candidate.name || !candidate.matchValue) return { response: json({ error: "Name and match value are required" }, 400), status: 400, owner };
+      if (!["allow", "deny", "log", "rate_limit"].includes(candidate.action)) return { response: json({ error: "Unknown action" }, 400), status: 400, owner };
+      if (!["path", "ip", "header", "ja4", "user_agent", "host", "method"].includes(candidate.matchKey)
+        || !["equals", "starts_with", "contains", "cidr"].includes(candidate.matchOp)) {
+        return { response: json({ error: "Unknown match" }, 400), status: 400, owner };
+      }
+      if (candidate.matchOp === "cidr" && (candidate.matchKey !== "ip" || !isValidIpCidr(candidate.matchValue))) {
+        return { response: json({ error: "Enter a valid IPv4 or IPv6 CIDR range for an IP rule" }, 400), status: 400, owner };
+      }
+      if (candidate.matchKey === "header" && !/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(candidate.headerName ?? "")) {
+        return { response: json({ error: "Enter a valid HTTP header name" }, 400), status: 400, owner };
+      }
+    }
+    const enabled = input.enabled;
+    if (enabled !== undefined && enabled !== 0 && enabled !== 1 && enabled !== true && enabled !== false) {
+      return { response: json({ error: "enabled must be true or false" }, 400), status: 400, owner };
+    }
+    const priority = input.priority as number | undefined;
+    if (priority !== undefined && (!Number.isInteger(priority) || Number(priority) < 0 || Number(priority) > 1_000_000)) {
+      return { response: json({ error: "priority must be an integer from 0 to 1000000" }, 400), status: 400, owner };
+    }
+    if (enabled === undefined && priority === undefined && !candidate) {
+      return { response: json({ error: "Provide a rule update" }, 400), status: 400, owner };
+    }
+    const on = enabled === undefined ? null : enabled === 1 || enabled === true ? 1 : 0;
+    const updates = ["enabled = COALESCE(?, enabled)", "priority = COALESCE(?, priority)"];
+    const values: SQLInputValue[] = [on, priority ?? null];
+    if (candidate) {
+      updates.push("name = ?", "action = ?", "match_key = ?", "match_op = ?", "match_value = ?", "header_name = ?", "limit_count = ?", "window_sec = ?");
+      values.push(candidate.name, candidate.action, candidate.matchKey, candidate.matchOp, candidate.matchValue,
+        candidate.matchKey === "header" ? candidate.headerName : null,
+        candidate.action === "rate_limit" ? candidate.limitCount : null,
+        candidate.action === "rate_limit" ? candidate.windowSec : null);
+    }
+    values.push(owner, parts[1]);
+    tx(db, () => {
+      db.prepare(`UPDATE firewall_rules SET ${updates.join(", ")} WHERE owner_id = ? AND id = ?`).run(...values);
+      publish(db, owner, "configuration.updated", parts[1], {
+        resource: "firewall_rule", id: parts[1], enabled: on, priority: priority ?? null, edited: Boolean(candidate),
+      });
+    });
+    return { response: json({ ok: true, enabled: on, priority: priority ?? null }), status: 200, owner };
+  }
+  if (method === "DELETE" && parts[0] === "firewall" && parts[1] && parts[1] !== "traffic") {
     const existing = db.prepare("SELECT name FROM firewall_rules WHERE owner_id = ? AND id = ?").get(owner, parts[1]) as
       | { name: string }
       | undefined;

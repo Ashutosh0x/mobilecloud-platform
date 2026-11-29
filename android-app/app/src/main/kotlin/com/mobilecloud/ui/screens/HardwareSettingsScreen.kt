@@ -19,8 +19,10 @@ import androidx.compose.material.icons.filled.AcUnit
 import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.ui.graphics.Color
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -143,11 +145,13 @@ fun HardwareSettingsScreen() {
                 Spacer(Modifier.height(12.dp))
                 Button(
                     onClick = { keystore = HardwareAttestation.rotateKey() },
-                    modifier = Modifier.fillMaxWidth().height(40.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Aurora.CardAlt),
-                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(9999.dp),
+                    border = BorderStroke(1.dp, Color(0xFF292929)),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color.Transparent, contentColor = Color.White),
                 ) {
-                    Text("Rotate Key (real)", color = Aurora.TextHi, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Rotate Key (real)", color = Color.White, fontFamily = AppFonts.Sans, fontSize = 14.sp, fontWeight = FontWeight.Medium, letterSpacing = (-0.15).sp)
                 }
             }
         }

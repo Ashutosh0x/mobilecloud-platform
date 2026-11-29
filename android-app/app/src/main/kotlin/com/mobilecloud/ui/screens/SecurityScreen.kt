@@ -23,6 +23,7 @@ import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -148,10 +149,12 @@ fun SecurityScreen() {
                 Spacer(Modifier.height(12.dp))
                 Button(
                     onClick = { keystore = HardwareAttestation.rotateKey() },
-                    modifier = Modifier.fillMaxWidth().height(40.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Aurora.CardAlt),
-                    shape = RoundedCornerShape(8.dp),
-                ) { Text("Rotate hardware key", color = Aurora.TextHi, fontWeight = FontWeight.SemiBold, fontSize = 13.sp) }
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(9999.dp),
+                    border = BorderStroke(1.dp, Color(0xFF292929)),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color.Transparent, contentColor = Color.White),
+                ) { Text("Rotate hardware key", color = Color.White, fontFamily = AppFonts.Sans, fontWeight = FontWeight.Medium, fontSize = 14.sp, letterSpacing = (-0.15).sp) }
             }
         }
 

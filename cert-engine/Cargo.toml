@@ -1,0 +1,39 @@
+[package]
+name = "mc-cert-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "MobileCloud certificate engine — ACME lifecycle automation replacing Cloudflare Universal SSL"
+
+[lib]
+name = "mc_cert_engine"
+path = "src/lib.rs"
+
+[[bin]]
+name = "mc-cert-engine"
+path = "src/main.rs"
+
+[dependencies]
+# The DNS-01 challenge is published through our own authoritative server, so the
+# cert engine consumes the authority's canonicalisation and validation rules
+# rather than re-implementing them.
+mc-dns-authority = { path = "../dns-authority" }
+
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "time", "sync", "fs", "io-util"] }
+axum = "0.7"
+tower-http = { version = "0.6", features = ["trace"] }
+async-trait = "0.1"
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+sha2 = { workspace = true }
+base64 = "0.22"
+chrono = { version = "0.4", features = ["serde"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "native-tls"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time"] }
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"

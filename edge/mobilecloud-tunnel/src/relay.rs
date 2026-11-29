@@ -36,6 +36,11 @@ use yamux::Control;
 /// Maximum allowed clock skew for handshake timestamps (5 minutes).
 const HANDSHAKE_MAX_AGE_SECS: u64 = 300;
 
+/// The largest request body the public listener will buffer.
+const MAX_REQUEST_BODY_BYTES: usize = 8 * 1024 * 1024;
+/// The largest response body the public listener will buffer.
+const MAX_RESPONSE_BODY_BYTES: usize = 16 * 1024 * 1024;
+
 // ───────────────────── replay cache ──────────────────────────────
 
 /// In-memory cache of recently-seen handshake nonces, used to reject replays.
@@ -97,11 +102,37 @@ struct RegisteredClient {
     services: Vec<String>,
 }
 
+/// One registered service.
+///
+/// The owner is the fingerprint of the key that registered the service. A
+/// service name belongs to exactly one key: a second client cannot claim a
+/// name that is already taken, and a disconnecting client only removes the
+/// entries it owns.
+#[derive(Clone)]
+pub struct ServiceEntry {
+    /// The yamux control for the client that owns this service.
+    pub control: Control,
+    /// The hex fingerprint of the key that registered the service.
+    pub owner: String,
+}
+
 /// Thread-safe registry of connected tunnel clients.
 ///
 /// Key = service name (e.g. `"console"`, `"api"`).
-/// Value = yamux control for the client that owns that service.
-type ServiceRegistry = Arc<DashMap<String, Control>>;
+/// Value = the service entry, which names the owner of the name.
+type ServiceRegistry = Arc<DashMap<String, ServiceEntry>>;
+
+/// Whether `owner` may claim the service `name`.
+///
+/// A free name may be claimed. A name that is already registered belongs to
+/// the key that registered it, and only that key may re-register it. This is
+/// what stops one authorized client from taking another client's hostname.
+pub fn may_claim_name(current_owner: Option<&str>, owner: &str) -> bool {
+    match current_owner {
+        None => true,
+        Some(existing) => existing == owner,
+    }
+}
 
 // ───────────────────── relay config ─────────────────────────────
 
@@ -118,6 +149,12 @@ pub struct RelayConfig {
     /// Authorized Ed25519 public keys (hex-encoded).
     /// Only clients presenting a key in this set are accepted.
     pub authorized_keys: Vec<VerifyingKey>,
+    /// The identity of this relay.
+    ///
+    /// A handshake is bound to the relay it was made for, so a handshake
+    /// captured from one relay cannot be replayed against another. An empty
+    /// value disables the check.
+    pub relay_id: String,
 }
 
 // ───────────────────── relay server ─────────────────────────────
@@ -207,6 +244,7 @@ async fn listen_tunnel(
 
         let registry = registry.clone();
         let authorized_keys = config.authorized_keys.clone();
+    let relay_id = config.relay_id.clone();
         let replay_cache = replay_cache.clone();
 
         tokio::spawn(async move {
@@ -214,6 +252,7 @@ async fn listen_tunnel(
                 tcp_stream,
                 peer_addr,
                 &authorized_keys,
+                &relay_id,
                 registry,
                 replay_cache,
             )
@@ -230,6 +269,7 @@ async fn handle_tunnel_connection(
     tcp_stream: tokio::net::TcpStream,
     _peer_addr: SocketAddr,
     authorized_keys: &[VerifyingKey],
+    relay_id: &str,
     registry: ServiceRegistry,
     replay_cache: Arc<ReplayCache>,
 ) -> Result<()> {
@@ -274,8 +314,25 @@ async fn handle_tunnel_connection(
         anyhow::bail!(err_msg);
     }
 
+    // 3b. The handshake is bound to the relay it was made for. A handshake
+    // captured from another relay would otherwise replay here: this relay's
+    // replay cache has never seen the nonce.
+    if !relay_id.is_empty() && handshake.relay_id != relay_id {
+        let err_msg = format!(
+            "handshake is for relay '{}', not '{}'",
+            handshake.relay_id, relay_id
+        );
+        warn!(%err_msg, "handshake relay mismatch");
+        let ctl = ControlMessage::Error(err_msg.clone());
+        let _ = ws_write
+            .send(Message::Text(serde_json::to_string(&ctl).unwrap().into()))
+            .await;
+        anyhow::bail!(err_msg);
+    }
+
     // 4. Verify Ed25519 signature against authorized keys
     let mut verified = false;
+    let mut owner = String::new();
     for key in authorized_keys {
         if AuthToken::verify(
             key,
@@ -288,6 +345,7 @@ async fn handle_tunnel_connection(
         .is_ok()
         {
             verified = true;
+            owner = hex::encode(key.to_bytes());
             break;
         }
     }
@@ -347,8 +405,26 @@ async fn handle_tunnel_connection(
         .map(|s| s.name.clone())
         .collect();
 
+    // A service name belongs to the key that registered it. A client that is
+    // allowed to connect still cannot take a name another client owns.
     for name in &service_names {
-        registry.insert(name.clone(), control.clone());
+        let current_owner = registry.get(name).map(|entry| entry.owner.clone());
+        if !may_claim_name(current_owner.as_deref(), &owner) {
+            {
+                let err_msg = format!("service '{name}' is already registered by another client");
+                warn!(service = %name, client_id = %handshake.client_id, "service name already claimed");
+                // The websocket writer was consumed by the yamux adapter, so
+                // the refusal is delivered by closing the connection.
+                anyhow::bail!(err_msg);
+            }
+        }
+        registry.insert(
+            name.clone(),
+            ServiceEntry {
+                control: control.clone(),
+                owner: owner.clone(),
+            },
+        );
         info!(service = %name, client_id = %handshake.client_id, "service registered");
     }
 
@@ -359,10 +435,16 @@ async fn handle_tunnel_connection(
     let client_id = handshake.client_id.clone();
     let result = drive_yamux_connection(conn).await;
 
-    // 9. Cleanup: remove services from registry
+    // 9. Cleanup: remove only the services this connection owns.
     for name in &service_names {
-        registry.remove(name);
-        info!(service = %name, client_id = %client_id, "service unregistered");
+        let owned = registry
+            .get(name)
+            .map(|entry| entry.owner == owner)
+            .unwrap_or(false);
+        if owned {
+            registry.remove(name);
+            info!(service = %name, client_id = %client_id, "service unregistered");
+        }
     }
 
     if let Err(e) = result {
@@ -458,7 +540,10 @@ async fn handle_public_request(
     // Extract service name: "console.furlpay.com" → "console"
     // Also handle "console.furlpay.com:8080" (strip port).
     let host_no_port = host.split(':').next().unwrap_or(host);
-    let service_name = extract_service_name(host_no_port, domain);
+    let Some(service_name) = extract_service_name(host_no_port, domain) else {
+        warn!(%host, "host is outside the configured domain");
+        return Ok(error_response(StatusCode::NOT_FOUND, "unknown host"));
+    };
 
     info!(
         %peer_addr,
@@ -471,7 +556,7 @@ async fn handle_public_request(
 
     // Look up the service in the registry
     let mut control = match registry.get(&service_name) {
-        Some(entry) => entry.value().clone(),
+        Some(entry) => entry.value().control.clone(),
         None => {
             warn!(service = %service_name, "service not found in registry");
             return Ok(error_response(
@@ -532,24 +617,41 @@ async fn handle_public_request(
         return Ok(error_response(StatusCode::BAD_GATEWAY, "tunnel write error"));
     }
 
-    // Write body (collect from Incoming)
+    // Write body (collect from Incoming), bounded.
+    //
+    // The public listener needs no credential, so an unbounded body is a
+    // memory-exhaustion lever: the body is read frame by frame and refused
+    // as soon as it passes the limit.
     use http_body_util::BodyExt;
-    match body.collect().await {
-        Ok(collected) => {
-            let body_bytes = collected.to_bytes();
-            if !body_bytes.is_empty() {
-                if let Err(e) = stream.write_all(&body_bytes).await {
-                    error!(%e, "failed to write request body");
-                    return Ok(error_response(StatusCode::BAD_GATEWAY, "tunnel write error"));
-                }
+    let mut request_body: Vec<u8> = Vec::new();
+    let mut body = body;
+    loop {
+        let frame = match body.frame().await {
+            Some(Ok(frame)) => frame,
+            Some(Err(e)) => {
+                error!(%e, "failed to read request body");
+                return Ok(error_response(
+                    StatusCode::BAD_REQUEST,
+                    "failed to read request body",
+                ));
             }
+            None => break,
+        };
+        if let Ok(data) = frame.into_data() {
+            if request_body.len() + data.len() > MAX_REQUEST_BODY_BYTES {
+                warn!("request body exceeds the limit");
+                return Ok(error_response(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "request body is too large",
+                ));
+            }
+            request_body.extend_from_slice(&data);
         }
-        Err(e) => {
-            error!(%e, "failed to collect request body");
-            return Ok(error_response(
-                StatusCode::BAD_REQUEST,
-                "failed to read request body",
-            ));
+    }
+    if !request_body.is_empty() {
+        if let Err(e) = stream.write_all(&request_body).await {
+            error!(%e, "failed to write request body");
+            return Ok(error_response(StatusCode::BAD_GATEWAY, "tunnel write error"));
         }
     }
 
@@ -557,14 +659,32 @@ async fn handle_public_request(
     // (yamux supports half-close)
     let _ = stream.close().await;
 
-    // Read the full response from the yamux stream
+    // Read the response from the yamux stream, bounded.
+    // The yamux stream implements futures' AsyncRead, so the body is read in
+    // chunks and refused as soon as it passes the limit.
     let mut response_buf = Vec::with_capacity(8192);
-    if let Err(e) = stream.read_to_end(&mut response_buf).await {
-        error!(%e, "failed to read response from tunnel");
-        return Ok(error_response(
-            StatusCode::BAD_GATEWAY,
-            "tunnel read error",
-        ));
+    let mut chunk = [0u8; 8192];
+    loop {
+        match futures_util::AsyncReadExt::read(&mut stream, &mut chunk).await {
+            Ok(0) => break,
+            Ok(read) => {
+                if response_buf.len() + read > MAX_RESPONSE_BODY_BYTES {
+                    warn!("backend response exceeds the limit");
+                    return Ok(error_response(
+                        StatusCode::BAD_GATEWAY,
+                        "backend response is too large",
+                    ));
+                }
+                response_buf.extend_from_slice(&chunk[..read]);
+            }
+            Err(e) => {
+                error!(%e, "failed to read response from tunnel");
+                return Ok(error_response(
+                    StatusCode::BAD_GATEWAY,
+                    "tunnel read error",
+                ));
+            }
+        }
     }
 
     // Parse the HTTP response
@@ -589,22 +709,27 @@ async fn handle_public_request(
 /// - `api.staging.furlpay.com` with domain `furlpay.com` → `"api.staging"`
 /// - `furlpay.com` with domain `furlpay.com` → `"root"`
 /// - Anything without the domain suffix → the full hostname.
-fn extract_service_name(host: &str, domain: &str) -> String {
+fn extract_service_name(host: &str, domain: &str) -> Option<String> {
+    let host = host.trim().to_ascii_lowercase();
+    let domain = domain.trim().to_ascii_lowercase();
     if host == domain {
-        return "root".to_string();
+        return Some("root".to_string());
     }
 
     let suffix = format!(".{}", domain);
     if host.ends_with(&suffix) {
         let prefix = &host[..host.len() - suffix.len()];
         if prefix.is_empty() {
-            "root".to_string()
+            Some("root".to_string())
         } else {
-            prefix.to_string()
+            Some(prefix.to_string())
         }
     } else {
-        // No matching domain — use the full host as service name
-        host.to_string()
+        // Not a host of this relay's domain. Using the raw host as a service
+        // name would make the domain suffix a convenience mapping rather than
+        // a boundary: "Host: console" would reach the console service
+        // without the domain at all.
+        None
     }
 }
 
@@ -683,7 +808,7 @@ mod tests {
     fn extract_service_subdomain() {
         assert_eq!(
             extract_service_name("console.furlpay.com", "furlpay.com"),
-            "console"
+            Some("console".to_string())
         );
     }
 
@@ -691,7 +816,7 @@ mod tests {
     fn extract_service_nested_subdomain() {
         assert_eq!(
             extract_service_name("api.staging.furlpay.com", "furlpay.com"),
-            "api.staging"
+            Some("api.staging".to_string())
         );
     }
 
@@ -699,16 +824,33 @@ mod tests {
     fn extract_service_bare_domain() {
         assert_eq!(
             extract_service_name("furlpay.com", "furlpay.com"),
-            "root"
+            Some("root".to_string())
         );
     }
 
     #[test]
-    fn extract_service_unknown_domain() {
+    fn a_host_outside_the_domain_is_refused() {
+        // The raw host used to become the service name, so "Host: console"
+        // reached the console service without the domain at all.
+        assert_eq!(extract_service_name("other.example.com", "furlpay.com"), None);
+        assert_eq!(extract_service_name("console", "furlpay.com"), None);
         assert_eq!(
-            extract_service_name("other.example.com", "furlpay.com"),
-            "other.example.com"
+            extract_service_name("console.evil.example.com", "furlpay.com"),
+            None
         );
+        // A host that merely ends with the domain's characters is not a host
+        // of this relay.
+        assert_eq!(extract_service_name("notfurlpay.com", "furlpay.com"), None);
+    }
+
+    #[test]
+    fn a_service_name_belongs_to_one_key() {
+        // A free name may be claimed by anyone.
+        assert!(may_claim_name(None, "key-a"));
+        // The key that owns it may re-register it.
+        assert!(may_claim_name(Some("key-a"), "key-a"));
+        // A different key may not take it.
+        assert!(!may_claim_name(Some("key-a"), "key-b"));
     }
 
     #[test]

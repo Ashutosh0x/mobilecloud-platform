@@ -27,12 +27,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.mobilecloud.R
 import com.mobilecloud.console.ConsoleStore
 import com.mobilecloud.console.Fmt
+import com.mobilecloud.console.GlobalOperations
 import com.mobilecloud.console.HostInfo
+import com.mobilecloud.console.ProofOfReserve
 import com.mobilecloud.ui.console.BarChart
 import com.mobilecloud.ui.console.BtnKind
 import com.mobilecloud.ui.console.CBadge
@@ -48,6 +52,7 @@ import com.mobilecloud.ui.console.CTableHead
 import com.mobilecloud.ui.console.Hint
 import com.mobilecloud.ui.console.PageHead
 import com.mobilecloud.ui.console.RangeTabs
+import com.mobilecloud.ui.console.Tone
 import com.mobilecloud.ui.console.action
 import com.mobilecloud.ui.console.ctime
 import com.mobilecloud.ui.console.jobj
@@ -74,6 +79,8 @@ fun OverviewPage(store: ConsoleStore, onNavigate: (String) -> Unit) {
     Text("Figures below are read from this server. Missing measurements stay blank.", color = Aurora.TextMid, fontSize = 12.sp)
     Spacer(Modifier.height(12.dp))
     DeviceChip(snap.host) { onNavigate("/node") }
+    Spacer(Modifier.height(16.dp))
+    GlobalOperationsPanel(store.globalOperations, snap.por, onNavigate)
     Spacer(Modifier.height(16.dp))
 
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -167,6 +174,141 @@ fun OverviewPage(store: ConsoleStore, onNavigate: (String) -> Unit) {
             Hint("Network utilization is not measured. Phone battery and wall power are not visible to this process.")
             Spacer(Modifier.height(4.dp))
             Hint("Sampled ${ctime(metrics.collectedAt)} · process up ${Fmt.duration(metrics.processUptimeSec)}")
+        }
+    }
+}
+
+@Composable
+private fun GlobalOperationsPanel(
+    operations: GlobalOperations?,
+    por: ProofOfReserve,
+    onNavigate: (String) -> Unit,
+) {
+    CPanel(
+        title = "Global infrastructure",
+        subtitle = "Measured service health and configured region endpoints. A healthy probe is not proof of a deployed PoP.",
+    ) {
+        CPanel(title = "Subsystem health") {
+            val report = operations?.health
+            if (report == null) {
+                CEmpty("Subsystem health is unavailable.")
+            } else {
+                report.subsystems.forEach { item ->
+                    val label = when (item.status) {
+                        "healthy" -> "Live probe healthy"
+                        "degraded" -> "Degraded"
+                        "down" -> "Down"
+                        "unconfigured" -> "Not deployed"
+                        else -> "Unknown"
+                    }
+                    val tone = when (item.status) {
+                        "healthy" -> Tone.OK
+                        "degraded" -> Tone.WARN
+                        "down" -> Tone.BAD
+                        else -> Tone.NEUTRAL
+                    }
+                    CRow {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(item.label, color = Aurora.TextHi, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                Text(item.detail, color = Aurora.TextMid, fontSize = 11.sp)
+                            }
+                            Column(horizontalAlignment = Alignment.End) {
+                                CBadge(label, tone)
+                                item.latencyMs?.let { Text("$it ms", color = Aurora.TextMid, fontSize = 10.sp, fontFamily = AppFonts.Mono) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
+        CPanel(title = "Regional endpoints", actions = {
+            Text("Manage", color = Aurora.Cyan, fontSize = 12.sp, modifier = Modifier.clickable { onNavigate("/regions") })
+        }) {
+            when {
+                operations?.regions == null -> CEmpty("Region inventory is unavailable.")
+                operations.regions.isEmpty() -> CRow {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("No region endpoints configured. Mumbai, Singapore, Frankfurt and Virginia are not assumed deployed.", color = Aurora.TextMid, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                        CBadge("Not deployed")
+                    }
+                }
+                else -> operations.regions.forEach { region ->
+                    val age = region.checkedAt?.let { System.currentTimeMillis() - it }
+                    val fresh = age != null && age in 0..300_000
+                    val (label, tone) = when {
+                        region.checkedAt == null -> "Not checked" to Tone.NEUTRAL
+                        !fresh -> "Probe stale" to Tone.WARN
+                        region.healthy == true -> "Live probe healthy" to Tone.OK
+                        region.healthy == false -> "Degraded" to Tone.BAD
+                        else -> "Configured · unverified" to Tone.NEUTRAL
+                    }
+                    CRow {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(region.name, color = Aurora.TextHi, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                Text("${region.country ?: "Country not set"} · ${region.continent ?: "Continent not set"} · endpoint configured", color = Aurora.TextMid, fontSize = 11.sp)
+                            }
+                            Column(horizontalAlignment = Alignment.End) {
+                                CBadge(label, tone)
+                                if (fresh) region.latencyMs?.let { Text("$it ms", color = Aurora.TextMid, fontSize = 10.sp, fontFamily = AppFonts.Mono) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
+        CPanel(title = "Service readiness") {
+            CRow {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_stellar),
+                        contentDescription = "Stellar",
+                        tint = Aurora.Cyan,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.width(9.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("Stellar / Soroban RPC", color = Aurora.TextHi, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        Text("No connected endpoint or ledger telemetry is configured.", color = Aurora.TextMid, fontSize = 11.sp)
+                    }
+                    CBadge("Not deployed")
+                }
+            }
+            CRow {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("XRPL RPC", color = Aurora.TextHi, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        Text("No rippled or Clio endpoint is connected.", color = Aurora.TextMid, fontSize = 11.sp)
+                    }
+                    CBadge("Not deployed")
+                }
+            }
+            CRow {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Trading execution", color = Aurora.TextHi, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        Text("No live execution service is connected; no simulated activity is presented as production.", color = Aurora.TextMid, fontSize = 11.sp)
+                    }
+                    CBadge("Not deployed")
+                }
+            }
+            CRow {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Proof of Reserve", color = Aurora.TextHi, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            if (por.verified) "Signer quorum verified. Custody and on-chain state require separate checks." else por.reason,
+                            color = Aurora.TextMid, fontSize = 11.sp,
+                        )
+                    }
+                    CBadge(if (por.verified) "Quorum verified" else "Unverified", if (por.verified) Tone.OK else Tone.WARN)
+                }
+            }
         }
     }
 }

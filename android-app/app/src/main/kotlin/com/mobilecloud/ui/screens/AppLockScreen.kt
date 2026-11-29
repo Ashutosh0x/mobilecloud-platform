@@ -11,6 +11,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -94,9 +95,11 @@ fun AppLockScreen(activity: FragmentActivity, onUnlocked: () -> Unit) {
             Spacer(modifier = Modifier.height(12.dp))
             Button(
                 onClick = { authenticate() },
-                colors = ButtonDefaults.buttonColors(containerColor = PrimaryCyan, contentColor = Background),
+                shape = RoundedCornerShape(9999.dp),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = androidx.compose.ui.graphics.Color.White, contentColor = androidx.compose.ui.graphics.Color.Black),
             ) {
-                Text("RETRY AUTHENTICATION", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Text("RETRY AUTHENTICATION", fontFamily = AppFonts.Sans, fontSize = 14.sp, fontWeight = FontWeight.Medium, letterSpacing = (-0.15).sp)
             }
         } else {
             Text("Awaiting system authentication…", color = TextSecondary, fontSize = 12.sp, fontFamily = AppFonts.Mono)

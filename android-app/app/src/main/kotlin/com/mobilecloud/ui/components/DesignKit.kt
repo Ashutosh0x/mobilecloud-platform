@@ -495,7 +495,7 @@ fun HoldToConfirmButton(
         modifier
             .fillMaxWidth()
             .height(52.dp)
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(9999.dp))
             .background(container)
             .pointerInput(enabled) {
                 detectTapGestures(
@@ -517,9 +517,10 @@ fun HoldToConfirmButton(
         Text(
             if (progress > 0f) holdingText(progress) else text,
             color = Color.White,
-            fontWeight = FontWeight.Bold,
+            fontFamily = AppFonts.Sans,
+            fontWeight = FontWeight.Medium,
             fontSize = 14.sp,
-            letterSpacing = 0.4.sp,
+            letterSpacing = (-0.15).sp,
         )
     }
 }

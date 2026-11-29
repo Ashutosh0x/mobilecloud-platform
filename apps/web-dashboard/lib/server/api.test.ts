@@ -72,6 +72,7 @@ test("only the actual credential authorizes writes, and logout clears CSRF and r
   assert.equal(logout.status, 200);
   for (const name of ["mc_session", "mc_csrf"]) assert.ok(logout.headers.getSetCookie().some((cookie) => cookie.startsWith(`${name}=`) && cookie.includes("Max-Age=0")));
   assert.equal((await request("overview", "GET", undefined, auth)).status, 401);
+  assert.equal((await request("blockchain/latency")).status, 401);
 });
 
 test("cross-origin login and non-JSON login do not establish sessions", async () => {
@@ -216,7 +217,7 @@ test("access tokens are hashed, time limited and read-only; device codes redeem 
   assert.deepEqual(results.map((result) => result.status).sort(), [200, 400]);
 });
 
-test("JA4 rules match only well-formed input", async () => {
+test("firewall validates JA4 and supports the ordered rule lifecycle", async () => {
   const { userId, ...auth } = await login();
   const digest = "t13d1516h2_8daaf6152771_02713d6af862";
   const rule = await request("firewall", "POST", { name: "ja4", action: "deny", matchKey: "ja4", matchOp: "equals", matchValue: digest }, auth);
@@ -224,6 +225,59 @@ test("JA4 rules match only well-formed input", async () => {
   const probe = (ja4: string) => request("team", "POST", { name: "", email: "" }, { ...auth, "x-ja4-fingerprint": ja4 });
   assert.equal((await probe(digest)).status, 403);
   assert.equal((await probe("not-a-digest")).status, 400);
+
+  const invalidCidr = await request("firewall", "POST", {
+    name: "invalid network",
+    action: "deny",
+    matchKey: "ip",
+    matchOp: "cidr",
+    matchValue: "2001:db8::/129",
+  }, auth);
+  assert.equal(invalidCidr.status, 400);
+
+  const blockedRule = await request("firewall", "POST", {
+    name: "block project creation",
+    action: "deny",
+    matchKey: "path",
+    matchOp: "starts_with",
+    matchValue: "/projects",
+  }, auth);
+  assert.equal(blockedRule.status, 201);
+  const allowRule = await request("firewall", "POST", {
+    name: "allow approved projects",
+    action: "allow",
+    matchKey: "path",
+    matchOp: "starts_with",
+    matchValue: "/projects",
+  }, auth);
+  assert.equal(allowRule.status, 201);
+  const rules = await (await request("overview", "GET", undefined, auth)).json();
+  const createdAllow = rules.firewall.rules.find((rule: { name: string }) => rule.name === "allow approved projects");
+  assert.ok(createdAllow);
+
+  assert.equal((await request(`firewall/${createdAllow.id}`, "PATCH", { move: "up" }, auth)).status, 200);
+  assert.equal((await request(`firewall/${createdAllow.id}`, "PATCH", { name: "allow verified projects" }, auth)).status, 200);
+  const created = await request("projects", "POST", { name: "firewall test project", framework: "Next.js" }, auth);
+  assert.equal(created.status, 201);
+
+  const after = await (await request("overview", "GET", undefined, auth)).json();
+  const reordered = after.firewall.rules.find((rule: { id: string }) => rule.id === createdAllow.id);
+  assert.equal(reordered.name, "allow verified projects");
+  const allowEvent = after.firewall.events.find((event: { action: string; ruleId: string }) => event.action === "allow" && event.ruleId === createdAllow.id);
+  assert.ok(allowEvent?.requestId);
+  assert.equal(allowEvent.method, "POST");
+
+  assert.equal((await request(`firewall/${createdAllow.id}`, "PATCH", { enabled: false }, auth)).status, 200);
+  const paused = await (await request("overview", "GET", undefined, auth)).json();
+  assert.equal(paused.firewall.rules.find((rule: { id: string }) => rule.id === createdAllow.id).enabled, 0);
+
+  assert.equal((await request(`firewall/${createdAllow.id}`, "DELETE", undefined, auth)).status, 200);
+  const createdBlock = after.firewall.rules.find((candidate: { name: string }) => candidate.name === "block project creation");
+  assert.ok(createdBlock);
+  assert.equal((await request(`firewall/${createdBlock.id}`, "DELETE", undefined, auth)).status, 200);
+  const ja4Rule = paused.firewall.rules.find((candidate: { name: string }) => candidate.name === "ja4");
+  assert.ok(ja4Rule);
+  assert.equal((await request(`firewall/${ja4Rule.id}`, "DELETE", undefined, auth)).status, 200);
 });
 
 test("storage keeps distinct object keys in distinct opaque files", async () => {

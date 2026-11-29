@@ -4,6 +4,10 @@ A web console and an Android console share one SQLite account. The Rust engine, 
 
 ![MobileCloud](https://github.com/Ashutosh0x/mobilecloud-platform/raw/main/assets/mobilecloud_concept.jpg)
 
+This is the overview from a local run of the web console (`npm run dev`). The cards show what that process had recorded. The reserve panel stays unverified until signers are configured.
+
+![Web console overview](images/dashboard.png)
+
 The web app is `apps/web-dashboard` (Next.js 15.5, React 19, Node 22). The phone app is `android-app` (Kotlin 2.0.21, Jetpack Compose, API 30–35). Both call the same HTTP API. A viewer cannot write DNS, regions, cache, fleet, the ledger, or compliance. Public signup is off.
 
 FurlPay is a separate product. This repository can be its OpenID provider when that is configured. A MobileCloud session does not authorize a payment, a transfer, a withdrawal, a wallet signature, or an agent spend.

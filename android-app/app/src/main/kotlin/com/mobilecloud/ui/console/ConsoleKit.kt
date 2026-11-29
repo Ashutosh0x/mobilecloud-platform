@@ -1,9 +1,13 @@
 package com.mobilecloud.ui.console
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -35,6 +39,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -153,24 +158,44 @@ fun CButton(
     loading: Boolean = false,
     compact: Boolean = false,
 ) {
-    val container = when (kind) {
-        BtnKind.PRIMARY -> Aurora.Cyan
-        BtnKind.DANGER -> Aurora.Red
-        BtnKind.GHOST -> Color.Transparent
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val focused by interaction.collectIsFocusedAsState()
+    val active = enabled && pressed
+    val bgTarget = when {
+        !enabled -> Color(0xFF141414)
+        kind == BtnKind.PRIMARY && active -> Color(0xFFD4D4D4)
+        kind == BtnKind.PRIMARY -> Color.White
+        active -> Color(0xFF292929)
+        else -> Color.Transparent
     }
-    val borderC = if (kind == BtnKind.GHOST) Aurora.Border else container
-    val fg = when (kind) {
-        BtnKind.GHOST -> Aurora.TextHi
+    val bg by animateColorAsState(bgTarget, tween(180), label = "button-bg")
+    val fg = when {
+        !enabled -> Color(0xFF6B7280)
+        kind == BtnKind.PRIMARY -> Color.Black
+        kind == BtnKind.DANGER -> Aurora.Red
         else -> Color.White
     }
-    val shape = RoundedCornerShape(8.dp)
+    val borderC = when {
+        !enabled -> Color(0xFF292929)
+        kind == BtnKind.PRIMARY -> bg
+        focused -> Color.White
+        else -> Color(0xFF292929)
+    }
+    val shape = RoundedCornerShape(9999.dp)
     Row(
         modifier
             .clip(shape)
-            .background(if (enabled) container else Aurora.Track)
-            .border(1.dp, if (enabled) borderC else Aurora.Border, shape)
-            .clickable(enabled = enabled && !loading) { onClick() }
-            .padding(horizontal = if (compact) 10.dp else 14.dp, vertical = if (compact) 6.dp else 9.dp),
+            .background(bg)
+            .border(if (focused && enabled) 2.dp else 1.dp, borderC, shape)
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                enabled = enabled && !loading,
+                role = Role.Button,
+                onClick = onClick,
+            )
+            .padding(horizontal = 20.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
     ) {
@@ -178,16 +203,19 @@ fun CButton(
             CircularProgressIndicator(color = fg, strokeWidth = 2.dp, modifier = Modifier.size(14.dp))
             Spacer(Modifier.width(7.dp))
         } else if (icon != null) {
-            Icon(icon, contentDescription = null, tint = if (enabled) fg else Aurora.TextLow, modifier = Modifier.size(15.dp))
+            Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(15.dp))
             Spacer(Modifier.width(7.dp))
         }
         Text(
             text,
-            color = if (enabled) fg else Aurora.TextLow,
-            fontSize = if (compact) 12.sp else 13.sp,
-            fontWeight = FontWeight.SemiBold,
+            color = fg,
+            fontFamily = AppFonts.Sans,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Medium,
+            letterSpacing = (-0.15).sp,
         )
     }
+    if (compact) Unit
 }
 
 /* ------------------------------- Badge --------------------------------- */
