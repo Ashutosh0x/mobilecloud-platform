@@ -157,11 +157,24 @@ export function listFirewallEvents(db: DatabaseSync, owner: string) {
   ).all(owner);
 }
 
-const WINDOWS = { "1h": 3600_000, "24h": 86_400_000, "7d": 7 * 86_400_000, "30d": 30 * 86_400_000 } as const;
+const WINDOWS = {
+  "5m": 5 * 60_000,
+  "15m": 15 * 60_000,
+  "30m": 30 * 60_000,
+  "1h": 3600_000,
+  "6h": 6 * 3600_000,
+  "24h": 86_400_000,
+  "7d": 7 * 86_400_000,
+  "30d": 30 * 86_400_000,
+} as const;
 export type TrafficWindow = keyof typeof WINDOWS;
 
 function bucketSize(window: TrafficWindow) {
+  if (window === "5m") return 30_000;
+  if (window === "15m") return 60_000;
+  if (window === "30m") return 2 * 60_000;
   if (window === "1h") return 5 * 60_000;
+  if (window === "6h") return 10 * 60_000;
   if (window === "24h") return 3600_000;
   if (window === "7d") return 6 * 3600_000;
   return 86_400_000;

@@ -1,4 +1,5 @@
 import {
+  ArrowClockwise,
   ArrowDown,
   ArrowRight,
   ArrowUp,
@@ -7,11 +8,13 @@ import {
   CaretUp,
   ChartLineUp,
   CheckCircle,
+  Clock,
   Cloud,
   CreditCard,
   Cube,
   Database,
   DeviceMobile,
+  Eye,
   Fingerprint,
   Folder,
   Gauge,
@@ -183,6 +186,12 @@ export function Icon({ name, size = 16, weight = "regular" }: { name: string; si
       return <Heartbeat {...shared} />;
     case "arrow-right":
       return <ArrowRight {...shared} />;
+    case "arrow-clockwise":
+      return <ArrowClockwise {...shared} />;
+    case "clock":
+      return <Clock {...shared} />;
+    case "eye":
+      return <Eye {...shared} />;
     case "caret-down":
       return <CaretDown {...shared} />;
     case "caret-up":

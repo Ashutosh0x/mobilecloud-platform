@@ -120,7 +120,11 @@ export function collectHost(privileged = false): HostInfo {
 }
 
 const RANGES: Record<RangeKey, { ms: number; buckets: number }> = {
+  "5m": { ms: 5 * 60_000, buckets: 10 },
+  "15m": { ms: 15 * 60_000, buckets: 15 },
+  "30m": { ms: 30 * 60_000, buckets: 15 },
   "1h": { ms: 3600_000, buckets: 12 },
+  "6h": { ms: 6 * 3600_000, buckets: 36 },
   "24h": { ms: 86400_000, buckets: 24 },
   "7d": { ms: 7 * 86400_000, buckets: 7 },
   "30d": { ms: 30 * 86400_000, buckets: 30 },

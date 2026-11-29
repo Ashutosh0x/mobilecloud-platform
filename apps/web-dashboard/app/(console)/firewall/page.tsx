@@ -1,6 +1,6 @@
 "use client";
 
-import { FirewallView } from "@/components/PlatformViews";
+import { FirewallView } from "@/components/Firewall";
 
 export default function Page() {
   return <FirewallView />;

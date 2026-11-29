@@ -2397,12 +2397,12 @@ async function route(req: Request, parts: string[], requestId: string): Promise<
   }
   if (parts[0] === "firewall" && parts[1] === "traffic" && method === "GET") {
     const range = (new URL(req.url).searchParams.get("range") ?? "24h") as RangeKey;
-    if (!["1h", "24h", "7d", "30d"].includes(range)) return { response: json({ error: "Unknown range" }, 400), status: 400, owner };
+    if (!(["5m", "15m", "30m", "1h", "6h", "24h", "7d", "30d"] as RangeKey[]).includes(range)) return { response: json({ error: "Unknown range" }, 400), status: 400, owner };
     return { response: json(trafficSummary(db, owner, range)), status: 200, owner };
   }
   if (parts[0] === "analytics" && method === "GET") {
     const range = (new URL(req.url).searchParams.get("range") ?? "24h") as RangeKey;
-    if (!["1h", "24h", "7d", "30d"].includes(range)) return { response: json({ error: "Unknown range" }, 400), status: 400, owner };
+    if (!(["5m", "15m", "30m", "1h", "6h", "24h", "7d", "30d"] as RangeKey[]).includes(range)) return { response: json({ error: "Unknown range" }, 400), status: 400, owner };
     return { response: json(collectAnalytics(db, owner, range)), status: 200, owner };
   }
   if (key === "GET search") {
