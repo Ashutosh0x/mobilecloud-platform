@@ -2,22 +2,15 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { collectBlockchainHealth } from "./blockchain-health.ts";
 
-test("the mainnet probes use read-only RPC methods and validate each network response", async () => {
+test("the mainnet probes read Stellar Soroban and the XRP Ledger and parse on-chain readings", async () => {
   const calls: { url: string; body: Record<string, unknown> }[] = [];
   const fetcher: typeof fetch = async (input, init) => {
     const url = String(input);
     const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
     calls.push({ url, body });
-    const result = url.includes("sorobanrpc")
-      ? { status: "healthy" }
-      : url.includes("ripple")
-        ? { info: { server_state: "full" } }
-        : url.includes("trongrid")
-          ? null
-          : "ok";
-    return Response.json(url.includes("trongrid")
-      ? { block_header: { raw_data: { number: 88416662 } } }
-      : { result });
+    return url.includes("sorobanrpc")
+      ? Response.json({ jsonrpc: "2.0", id: 1, result: { sequence: 5978933, protocolVersion: 30, id: "abc123def4567890wxyz" } })
+      : Response.json({ result: { info: { server_state: "full", build_version: "3.4.1", validated_ledger: { seq: 108640330 } } } });
   };
 
   const report = await collectBlockchainHealth(fetcher, 123);
@@ -26,22 +19,26 @@ test("the mainnet probes use read-only RPC methods and validate each network res
   assert.deepEqual(report.probes.map(({ id, status }) => [id, status]), [
     ["stellar", "healthy"],
     ["xrpl", "healthy"],
-    ["solana", "healthy"],
-    ["tron", "healthy"],
   ]);
-  assert.equal(calls.length, 4);
-  assert.ok(calls.every(({ url, body }) => url.includes("trongrid")
-    ? Object.keys(body).length === 0
-    : body.method === "getHealth" || body.method === "server_info"));
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].body.method, "getLatestLedger");
+  assert.equal(calls[1].body.method, "server_info");
+
+  const stellar = report.probes.find((probe) => probe.id === "stellar");
+  assert.equal(stellar?.asset, "XLM");
+  assert.equal(stellar?.readings.find((reading) => reading.label === "Ledger")?.value, "#5,978,933");
+  assert.equal(stellar?.readings.find((reading) => reading.label === "Protocol")?.value, "v30");
+
+  const xrpl = report.probes.find((probe) => probe.id === "xrpl");
+  assert.equal(xrpl?.readings.find((reading) => reading.label === "Validated ledger")?.value, "#108,640,330");
+  assert.equal(xrpl?.readings.find((reading) => reading.label === "Server state")?.value, "full");
   assert.ok(report.probes.every((probe) => probe.latencyMs !== null && probe.checkedAt === 123));
 });
 
 test("an HTTP success with an invalid RPC result is degraded, not healthy", async () => {
   const fetcher: typeof fetch = async () => Response.json({ result: "some response" });
   const report = await collectBlockchainHealth(fetcher, 456);
-  assert.equal(report.probes.find((probe) => probe.id === "stellar")?.status, "degraded");
-  assert.equal(report.probes.find((probe) => probe.id === "xrpl")?.status, "degraded");
-  assert.equal(report.probes.find((probe) => probe.id === "solana")?.status, "degraded");
+  assert.ok(report.probes.every((probe) => probe.status === "degraded" && probe.readings.length === 0));
 });
 
 test("RPC failures and rate limits are represented without inventing successful latency", async () => {

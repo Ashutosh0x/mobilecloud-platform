@@ -1,73 +1,89 @@
 export type BlockchainProbeStatus = "healthy" | "degraded" | "down";
 
+/** One labelled on-chain value that a probe actually read. */
+export type ChainReading = { label: string; value: string };
+
 export type BlockchainProbe = {
-  id: "stellar" | "xrpl" | "solana" | "tron";
+  id: "stellar" | "xrpl";
   name: string;
+  asset: string;
   network: "mainnet";
   method: string;
   endpoint: string;
+  url: string;
   status: BlockchainProbeStatus;
   latencyMs: number | null;
   checkedAt: number;
   detail: string;
+  readings: ChainReading[];
 };
 
-type ProbeDefinition = Omit<BlockchainProbe, "status" | "latencyMs" | "checkedAt" | "detail"> & {
+type ParsedResponse = { detail: string; readings: ChainReading[] };
+
+type ProbeDefinition = {
+  id: BlockchainProbe["id"];
+  name: string;
+  asset: string;
+  network: "mainnet";
+  method: string;
+  endpoint: string;
   url: string;
   body: object;
-  isValid: (body: unknown) => boolean;
+  parse: (body: unknown) => ParsedResponse | null;
 };
 
+/**
+ * The two networks this platform settles on, each probed with a single
+ * read-only method against its primary mainnet endpoint:
+ *
+ *   - Stellar: the public Soroban JSON-RPC (`getLatestLedger`).
+ *   - XRP Ledger: the Cloudflare-fronted Clio cluster (`server_info`).
+ *
+ * A probe reports the on-chain values it read, so the dashboard shows a real
+ * ledger height and server state beside the round-trip latency. Nothing here
+ * submits a transaction or measures consensus or settlement.
+ */
 const PROBES: ProbeDefinition[] = [
   {
     id: "stellar",
-    name: "Stellar (XLM)",
+    name: "Stellar",
+    asset: "XLM",
     network: "mainnet",
-    method: "getHealth",
+    method: "getLatestLedger",
     endpoint: "mainnet.sorobanrpc.com",
     url: "https://mainnet.sorobanrpc.com",
-    body: { jsonrpc: "2.0", id: 1, method: "getHealth" },
-    isValid: (body) => {
-      if (!isRecord(body) || !isRecord(body.result)) return false;
-      return body.result.status === "healthy";
+    body: { jsonrpc: "2.0", id: 1, method: "getLatestLedger" },
+    parse: (body) => {
+      if (!isRecord(body) || !isRecord(body.result)) return null;
+      const { sequence, protocolVersion, id } = body.result;
+      if (typeof sequence !== "number" || !Number.isSafeInteger(sequence) || sequence <= 0) return null;
+      const readings: ChainReading[] = [{ label: "Ledger", value: `#${grouped(sequence)}` }];
+      if (typeof protocolVersion === "number") readings.push({ label: "Protocol", value: `v${protocolVersion}` });
+      if (typeof id === "string" && id.length > 12) readings.push({ label: "Ledger hash", value: `${id.slice(0, 12)}…` });
+      return { detail: "getLatestLedger returned a live Soroban mainnet ledger.", readings };
     },
   },
   {
     id: "xrpl",
     name: "XRP Ledger",
+    asset: "XRP",
     network: "mainnet",
     method: "server_info",
-    endpoint: "s1.ripple.com",
-    url: "https://s1.ripple.com:51234/",
+    endpoint: "xrplcluster.com",
+    url: "https://xrplcluster.com/",
     body: { method: "server_info", params: [{}] },
-    isValid: (body) => {
-      if (!isRecord(body) || !isRecord(body.result) || !isRecord(body.result.info)) return false;
+    parse: (body) => {
+      if (!isRecord(body) || !isRecord(body.result) || !isRecord(body.result.info)) return null;
       const info = body.result.info;
-      return typeof info.server_state === "string" || isRecord(info.validated_ledger);
-    },
-  },
-  {
-    id: "solana",
-    name: "Solana",
-    network: "mainnet",
-    method: "getHealth",
-    endpoint: "api.mainnet-beta.solana.com",
-    url: "https://api.mainnet-beta.solana.com",
-    body: { jsonrpc: "2.0", id: 1, method: "getHealth" },
-    isValid: (body) => isRecord(body) && body.result === "ok" && body.error == null,
-  },
-  {
-    id: "tron",
-    name: "TRON (TRX)",
-    network: "mainnet",
-    method: "getnowblock",
-    endpoint: "api.trongrid.io",
-    url: "https://api.trongrid.io/wallet/getnowblock",
-    body: {},
-    isValid: (body) => {
-      if (!isRecord(body) || !isRecord(body.block_header) || !isRecord(body.block_header.raw_data)) return false;
-      const height = body.block_header.raw_data.number;
-      return typeof height === "number" && Number.isSafeInteger(height) && height > 0;
+      const ledger = isRecord(info.validated_ledger) ? info.validated_ledger.seq : undefined;
+      if (typeof ledger !== "number" || !Number.isSafeInteger(ledger) || ledger <= 0) {
+        if (typeof info.server_state !== "string") return null;
+        return { detail: "server_info returned a live Clio node without a validated ledger.", readings: [{ label: "Server state", value: info.server_state }] };
+      }
+      const readings: ChainReading[] = [{ label: "Validated ledger", value: `#${grouped(ledger)}` }];
+      if (typeof info.server_state === "string") readings.push({ label: "Server state", value: info.server_state });
+      if (typeof info.build_version === "string") readings.push({ label: "Build", value: info.build_version });
+      return { detail: "server_info returned a live Clio mainnet node.", readings };
     },
   },
 ];
@@ -76,6 +92,10 @@ const PROBE_TIMEOUT_MS = 5_000;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function grouped(value: number): string {
+  return value.toLocaleString("en-US");
 }
 
 async function probe(
@@ -94,21 +114,21 @@ async function probe(
       signal: controller.signal,
       redirect: "error",
     });
+    const latencyMs = Math.round(performance.now() - startedAt);
     let body: unknown;
     try {
       body = await response.json();
     } catch {
-      const latencyMs = Math.round(performance.now() - startedAt);
       return {
         ...toPublicProbe(definition),
         status: response.status >= 500 ? "down" : "degraded",
         latencyMs,
         checkedAt,
         detail: response.ok ? "RPC returned an invalid JSON response" : `RPC returned HTTP ${response.status}`,
+        readings: [],
       };
     }
 
-    const latencyMs = Math.round(performance.now() - startedAt);
     if (!response.ok) {
       return {
         ...toPublicProbe(definition),
@@ -116,16 +136,28 @@ async function probe(
         latencyMs,
         checkedAt,
         detail: `RPC returned HTTP ${response.status}`,
+        readings: [],
       };
     }
 
-    const healthy = definition.isValid(body);
+    const parsed = definition.parse(body);
+    if (!parsed) {
+      return {
+        ...toPublicProbe(definition),
+        status: "degraded",
+        latencyMs,
+        checkedAt,
+        detail: "RPC response did not pass health validation",
+        readings: [],
+      };
+    }
     return {
       ...toPublicProbe(definition),
-      status: healthy ? "healthy" : "degraded",
+      status: "healthy",
       latencyMs,
       checkedAt,
-      detail: healthy ? "Read-only RPC health method succeeded" : "RPC response did not pass health validation",
+      detail: parsed.detail,
+      readings: parsed.readings,
     };
   } catch (error) {
     const timedOut = error instanceof Error && error.name === "AbortError";
@@ -135,23 +167,29 @@ async function probe(
       latencyMs: null,
       checkedAt,
       detail: timedOut ? `No RPC response within ${PROBE_TIMEOUT_MS} ms` : "RPC endpoint is unreachable",
+      readings: [],
     };
   } finally {
     clearTimeout(timer);
   }
 }
 
-function toPublicProbe(definition: ProbeDefinition): Pick<BlockchainProbe, "id" | "name" | "network" | "method" | "endpoint"> {
+function toPublicProbe(definition: ProbeDefinition): Pick<BlockchainProbe, "id" | "name" | "asset" | "network" | "method" | "endpoint" | "url"> {
   return {
     id: definition.id,
     name: definition.name,
+    asset: definition.asset,
     network: definition.network,
     method: definition.method,
     endpoint: definition.endpoint,
+    url: definition.url,
   };
 }
 
-/** Measures a validated, read-only mainnet RPC round trip from this control-plane host. */
+/**
+ * Measures a validated, read-only mainnet RPC round trip from this
+ * control-plane host and returns the on-chain values each method reported.
+ */
 export async function collectBlockchainHealth(
   fetcher: typeof fetch = fetch,
   checkedAt = Date.now(),

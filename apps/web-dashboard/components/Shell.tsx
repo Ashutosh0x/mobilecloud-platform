@@ -32,6 +32,7 @@ const GROUPS = [
   { label: "Network", items: [
     { href: "/dns", label: "DNS", icon: "globe" },
     { href: "/regions", label: "Regions", icon: "globe" },
+    { href: "/chains", label: "Chains", icon: "box" },
     { href: "/cdn", label: "CDN", icon: "box" },
     { href: "/fleet", label: "Fleet", icon: "android" },
     { href: "/furlpay", label: "FurlPay", icon: "card" },

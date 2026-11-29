@@ -384,15 +384,18 @@ type RegionEndpoint = {
 type EcosystemSnapshot = { pops: RegionEndpoint[] };
 
 type BlockchainProbe = {
-  id: "stellar" | "xrpl" | "solana" | "tron";
+  id: "stellar" | "xrpl";
   name: string;
+  asset: string;
   network: "mainnet";
   method: string;
   endpoint: string;
+  url: string;
   status: "healthy" | "degraded" | "down";
   latencyMs: number | null;
   checkedAt: number;
   detail: string;
+  readings: { label: string; value: string }[];
 };
 
 type BlockchainHealthReport = {
@@ -411,16 +414,19 @@ function BlockchainLatencyPanel({
   onRefresh: () => void;
 }) {
   const now = Date.now();
-  const iconNames = { stellar: "stellar", xrpl: "xrp", solana: "solana", tron: "tron" } as const;
+  const iconNames = { stellar: "stellar", xrpl: "xrp" } as const;
 
   return (
     <section className="panel" style={{ marginTop: 16 }}>
       <div className="panel-head">
         <div>
-          <h3>Blockchain RPC latency</h3>
-          <p className="sub">Read-only mainnet health probes · measured from this control-plane host · refreshes every 20s</p>
+          <h3>Chain health</h3>
+          <p className="sub">Stellar + XRP Ledger mainnet · read-only probes measured from this control-plane host · refreshes every 20s</p>
         </div>
-        <button className="ghost" type="button" onClick={onRefresh}>Probe now</button>
+        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+          <Link href="/chains">View chains</Link>
+          <button className="ghost" type="button" onClick={onRefresh}>Probe now</button>
+        </div>
       </div>
       <p className="sub">Network request latency only; it does not measure transaction inclusion, consensus, or settlement. These are not regional PoP measurements.</p>
       {probeError && <p className="notice">The latest probe request failed. Showing the most recent observations, if available.</p>}
@@ -437,10 +443,10 @@ function BlockchainLatencyPanel({
             return (
               <article key={probe.id} className="list-row" style={{ display: "block", border: "1px solid var(--border)", borderRadius: 8, padding: 12 }}>
                 <div style={{ display: "flex", alignItems: "center", gap: 9 }}>
-                  <span className="glyph" style={{ color: probe.id === "tron" ? "#ea0029" : "var(--cyan)" }}><Icon name={iconNames[probe.id]} size={18} /></span>
+                  <span className="glyph" style={{ color: "var(--cyan)" }}><Icon name={iconNames[probe.id]} size={18} /></span>
                   <div style={{ flex: 1, minWidth: 0 }}>
                     <div className="name">{probe.name}</div>
-                    <div className="sub">Mainnet · {probe.method}</div>
+                    <div className="sub">{probe.asset} · Mainnet · {probe.method}</div>
                   </div>
                   <span className={badge}>{statusText}</span>
                 </div>
@@ -450,6 +456,18 @@ function BlockchainLatencyPanel({
                   </strong>
                   <span style={{ color: iconTone, display: "inline-flex" }}><Icon name={status === "healthy" ? "check" : status === "down" ? "cross" : "warning"} size={16} /></span>
                 </div>
+                {probe.readings.length > 0 && (
+                  <table className="table" style={{ marginTop: 6 }}>
+                    <tbody>
+                      {probe.readings.map((reading) => (
+                        <tr key={reading.label}>
+                          <td className="sub">{reading.label}</td>
+                          <td style={{ textAlign: "right" }}>{reading.value}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
                 <div className="sub">{probe.detail}</div>
                 <div className="sub">{probe.endpoint} · <ClientTime ts={probe.checkedAt} /></div>
               </article>
