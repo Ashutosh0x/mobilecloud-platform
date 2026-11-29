@@ -36,22 +36,26 @@ against the source is written as *not confirmed* and says what was checked.
 
 | Level | Count | Open | Fixed | Accepted |
 |:--|--:|--:|--:|--:|
-| P0 | 1 | 1 | 0 | 0 |
-| P1 | 8 | 8 | 0 | 0 |
-| P2 | 7 | 7 | 0 | 0 |
-| P3 | 5 | 5 | 0 | 0 |
+| P0 | 1 | 0 | 1 | 0 |
+| P1 | 8 | 1 | 7 | 0 |
+| P2 | 7 | 2 | 5 | 0 |
+| P3 | 5 | 1 | 4 | 0 |
 | P4 | 3 | 2 | 1 | 0 |
 | P5 | 1 | 1 | 0 | 0 |
 | P6 | 1 | 1 | 0 | 0 |
-| P7 | 1 | 1 | 0 | 0 |
+| P7 | 1 | 0 | 1 | 0 |
 | P8 | 1 | 1 | 0 | 0 |
 | P9 | 1 | 1 | 0 | 0 |
-| **Total** | **29** | **28** | **1** | **0** |
+| **Total** | **29** | **10** | **19** | **0** |
 
-**One P0.** The deployment listener chooses which project to serve from the
-request's `Host` header and has no authentication layer, and the public tunnel
-relay forwards that header verbatim. Everything else is a control weakness or a
-claim that outruns the code.
+**One P0, and it is closed.** The deployment listener chose which project to
+serve from the request's `Host` header with no authentication layer, and the
+public tunnel relay forwarded that header verbatim. The listener now
+authenticates, and the relay refuses a host outside its domain.
+
+**19 of the 29 findings are fixed.** The ten that remain are listed with their
+status in place; the ones that need a credential, a device or a decision are
+in section 14.
 
 The findings cluster into five themes:
 
@@ -72,7 +76,7 @@ The findings cluster into five themes:
 ### P0-01 — The deployment listener serves any project by `Host`, with no authentication
 
 - **Location:** `core-engine/src/main.rs:789` (`deployment_router`), `core-engine/src/main.rs:936` (`proxy_handler`)
-- **Status:** Open
+- **Status:** **Fixed in this pass**
 - **Mechanism:** `operator_router` builds a `protected` router and merges it;
   `deployment_router` is `Router::new().fallback(proxy_handler).with_state(state)`
   — a bare fallback with **no** auth layer. `proxy_handler` resolves the
@@ -102,7 +106,7 @@ The findings cluster into five themes:
 ### P1-01 — The console displays a proof-of-reserve ratio whose quorum signatures are never verified
 
 - **Location:** `apps/web-dashboard/lib/server/por.ts:59` (`validateAttestation`), `apps/web-dashboard/lib/server/api.ts:2356`
-- **Status:** Open
+- **Status:** **Fixed in this pass**
 - **Mechanism:** `validateAttestation` checks the *shape* of an attestation —
   field types, the basis-point range of `reserveRatioBps`, string lengths — and
   `insertAttestation` writes it verbatim. No quorum signature is checked
@@ -125,7 +129,7 @@ The findings cluster into five themes:
 ### P1-02 — The attestor signs with publicly derivable quorum keys
 
 - **Location:** `tools/por-attestor/src/main.rs:101`
-- **Status:** Open
+- **Status:** **Fixed in this pass**
 - **Mechanism:** the five quorum signers are generated from deterministic seeds
   — `seed[0] = i; seed[31] = i.wrapping_mul(37)` — so the private keys of the
   3-of-5 quorum are reproducible by anyone who reads the source. The tool
@@ -143,7 +147,7 @@ The findings cluster into five themes:
 ### P1-03 — The tunnel's service namespace is global and client-chosen
 
 - **Location:** `edge/mobilecloud-tunnel/src/relay.rs:350`, `relay.rs:104`
-- **Status:** Open
+- **Status:** **Fixed in this pass**
 - **Mechanism:** the service registry is one global `DashMap<String, Control>`
   keyed only by service name, with no tenant or owner dimension. After the
   handshake verifies, the relay registers each name from `handshake.services`
@@ -164,7 +168,7 @@ The findings cluster into five themes:
 ### P1-04 — The handshake signature does not cover the service list, and the relay has no TLS
 
 - **Location:** `edge/mobilecloud-tunnel/src/protocol.rs:66`, `edge/mobilecloud-tunnel/src/relay.rs:237`
-- **Status:** Open
+- **Status:** **Partially fixed**
 - **Mechanism:** `message_bytes` hashes only `client_id:timestamp:nonce:relay_id`;
   `TunnelHandshake.services` is excluded — yet the relay trusts those names to
   create public routing entries. The relay terminates a plain, non-TLS
@@ -185,7 +189,7 @@ The findings cluster into five themes:
 ### P1-05 — The public relay buffers bodies with no size or concurrency cap
 
 - **Location:** `edge/mobilecloud-tunnel/src/relay.rs:537`, `relay.rs:421`
-- **Status:** Open
+- **Status:** **Fixed in this pass**
 - **Mechanism:** `body.collect().await` reads the whole client body into
   memory, and `stream.read_to_end(&mut response_buf)` buffers the entire
   backend response. There is no per-request byte cap, no concurrent-request
@@ -201,7 +205,7 @@ The findings cluster into five themes:
 ### P1-06 — The edge shield is never mounted: the WAF, the rate limiter and the blocklist protect nothing
 
 - **Location:** `edge/mobilecloud-shield/src/middleware.rs:100`
-- **Status:** Open
+- **Status:** **Fixed in this pass**
 - **Mechanism:** `ShieldLayer` and `ShieldService` are referenced only inside
   the shield crate itself — its own doc example and its unit tests. No other
   crate imports `mobilecloud_shield`: `core-engine/src/main.rs` builds
@@ -221,7 +225,7 @@ The findings cluster into five themes:
 ### P1-07 — The preview proxy copies upstream `Set-Cookie` onto the console origin
 
 - **Location:** `core-engine/src/terminal_gateway/preview.rs:434`
-- **Status:** Open
+- **Status:** **Fixed in this pass**
 - **Mechanism:** `proxy_to_loopback` copies every upstream response header into
   the response, and `strip_hop_by_hop` removes only connection-level headers —
   `set-cookie` is not among them. The preview is served from the console
@@ -241,7 +245,7 @@ The findings cluster into five themes:
 ### P1-08 — The image route joins a user-supplied path with no containment check
 
 - **Location:** `core-engine/src/proxy/image_optimizer.rs:249`
-- **Status:** Open
+- **Status:** **Fixed in this pass**
 - **Mechanism:** for a non-`http(s)` `url`, `transform_with_libvips` builds
   `output_dir.join("static").join(url.trim_start_matches('/'))` and accepts it
   if `candidate.is_file()`. There is no canonicalisation and no containment
@@ -268,7 +272,7 @@ The findings cluster into five themes:
 ### P2-01 — Rate limiting is in-process and in memory
 
 - **Location:** `apps/web-dashboard/lib/server/api.ts:437`
-- **Status:** Open
+- **Status:** **Open**
 - **Mechanism:** the throttle is a `Map` inside the API process. The budget is
   per process, so a restart resets it and each instance enforces its own. The
   per-target budget for a login is 12/minute; the operation-wide budget is
@@ -288,7 +292,7 @@ The findings cluster into five themes:
 ### P2-02 — `relay_id` is signed but never compared to the relay's own identity
 
 - **Location:** `edge/mobilecloud-tunnel/src/relay.rs:285`
-- **Status:** Open
+- **Status:** **Fixed in this pass**
 - **Mechanism:** the doc comment states the `relay_id` is covered by the
   signature so it "cannot be replayed across relays". The relay uses the
   client-supplied `handshake.relay_id` as an *input* to message reconstruction
@@ -304,7 +308,7 @@ The findings cluster into five themes:
 ### P2-03 — A `Host` that does not match the configured domain is used verbatim as a service name
 
 - **Location:** `edge/mobilecloud-tunnel/src/relay.rs:606`
-- **Status:** Open
+- **Status:** **Fixed in this pass**
 - **Mechanism:** `extract_service_name` strips the configured domain suffix when
   present, but otherwise returns the entire host as the service name, and the
   `Host` header is not validated against the domain before the registry
@@ -317,7 +321,7 @@ The findings cluster into five themes:
 ### P2-04 — The preview proxy can reach the SSH daemon when the SSH port is overridden
 
 - **Location:** `core-engine/src/terminal_gateway/preview.rs:138`
-- **Status:** Open
+- **Status:** **Fixed in this pass**
 - **Mechanism:** `reserved_ports()` hardcodes `2222` and derives only the
   operator and deployment ports from the environment. The SSH daemon's port is
   configurable through `MOBILECLOUD_SSH_PORT` and its bind through
@@ -333,7 +337,7 @@ The findings cluster into five themes:
 ### P2-05 — SSH authorised keys are read once at startup
 
 - **Location:** `core-engine/src/terminal_gateway/ssh_server.rs:284`
-- **Status:** Open
+- **Status:** **Open**
 - **Mechanism:** `load_authorized_keys` is called once before `run_on_socket`,
   and the vector is cloned into every per-connection handler. Nothing re-reads
   the file or watches it, although the module doc says the keys are "managed
@@ -347,7 +351,7 @@ The findings cluster into five themes:
 ### P2-06 — Fleet placement can be poisoned: capabilities are self-reported at enrolment
 
 - **Location:** `fleet-mesh/src/api.rs:125`
-- **Status:** Open
+- **Status:** **Fixed in this pass**
 - **Mechanism:** `EnrollRequest.capabilities` is deserialised straight from the
   request body and passed into `NodeInfo::new` with no range or plausibility
   check; the scheduler then ranks nodes by exactly those fields. Enrolment is
@@ -363,7 +367,7 @@ The findings cluster into five themes:
 ### P2-07 — The heartbeat signature carries no timestamp and no domain separation
 
 - **Location:** `fleet-mesh/src/api.rs:168`
-- **Status:** Open
+- **Status:** **Fixed in this pass**
 - **Mechanism:** the signed message is `enroll:{node_id}:{seq}` — no timestamp,
   and it reuses the enrolment label rather than a distinct one. Replay
   protection rests entirely on the strictly increasing `seq`, and `last_seq`
@@ -382,7 +386,7 @@ The findings cluster into five themes:
 ### P3-01 — Revocation can be bypassed by re-enrolling with a fresh device key
 
 - **Location:** `fleet-mesh/src/api.rs:111`
-- **Status:** Open
+- **Status:** **Fixed in this pass**
 - **Mechanism:** revocation is tracked per `NodeId`, and `join` refuses a
   revoked id. But on re-enrolment with an *unknown* device key, `NodeInfo::new`
   mints a brand-new random `NodeId`, which by definition is not in the revoked
@@ -396,7 +400,7 @@ The findings cluster into five themes:
 ### P3-02 — Every client would share one rate-limit bucket if the shield were mounted
 
 - **Location:** `edge/mobilecloud-shield/src/middleware.rs:242`
-- **Status:** Open
+- **Status:** **Fixed in this pass**
 - **Mechanism:** `extract_client_ip` reads the peer from the
   `ConnectInfo<SocketAddr>` extension and only honours `X-Forwarded-For` and
   `CF-Connecting-IP` when that peer is in the allowlist — which correctly
@@ -413,7 +417,7 @@ The findings cluster into five themes:
 ### P3-03 — The WAF's body rule can never fire, and injection rules inspect only the query string
 
 - **Location:** `edge/mobilecloud-shield/src/middleware.rs:181`
-- **Status:** Open
+- **Status:** **Open**
 - **Mechanism:** `inspect` is always called with `None` for the body, so the
   only body-targeted rule is unreachable. The engine percent-decodes once, so a
   double-encoded payload survives the traversal rule, and the SQLi and XSS
@@ -427,7 +431,7 @@ The findings cluster into five themes:
 ### P3-04 — Revoked nodes' capacity is still counted in the fleet summary
 
 - **Location:** `fleet-mesh/src/node.rs:327`
-- **Status:** Open
+- **Status:** **Fixed in this pass**
 - **Mechanism:** `fleet_summary` excludes revoked nodes from `online_nodes` but
   adds `node.capabilities.*` to `total_cores` and the rest for every node in
   the registry, revoked or not.
@@ -440,7 +444,7 @@ The findings cluster into five themes:
 ### P3-05 — No concurrency cap on shell sessions
 
 - **Location:** `core-engine/src/terminal_gateway/ws_handler.rs:402`
-- **Status:** Open
+- **Status:** **Open**
 - **Mechanism:** every authenticated WebSocket session allocates a fresh
   `PtySession::spawn` (tmux server plus a shell process tree) with no
   per-user or global limit; the SSH daemon does the same per connection.
@@ -471,7 +475,7 @@ The findings cluster into five themes:
 ### P4-02 — The build runner uses `shell: true` on Windows
 
 - **Location:** `apps/web-dashboard/lib/server/builds.ts:373`
-- **Status:** Open
+- **Status:** **Open**
 - **Mechanism:** `spawn(plan.command, plan.args, { shell: process.platform === "win32" })`.
   On Windows the arguments are interpreted by `cmd.exe`, where metacharacters
   are meaningful.
@@ -488,7 +492,7 @@ The findings cluster into five themes:
 ### P4-03 — The image source allowlist hardcodes loopback hosts
 
 - **Location:** `core-engine/src/proxy/image_optimizer.rs:67`
-- **Status:** Open
+- **Status:** **Open**
 - **Mechanism:** `allowed.insert("localhost")` and `allowed.insert("127.0.0.1")`
   are inserted into every manifest's allowlist, so a loopback source always
   passes the source policy regardless of the deployment's declared domains.
@@ -505,7 +509,7 @@ The findings cluster into five themes:
 ### P5-01 — A busy rate-limit map refuses every request, and a restart resets it
 
 - **Location:** `apps/web-dashboard/lib/server/api.ts:437`
-- **Status:** Open
+- **Status:** **Open**
 - **Mechanism:** the throttle map is capped at 2048 keys; when the cap is
   reached `consume` returns `false` and *every* request to that operation is
   refused with `429` until an entry expires. The map lives in the process, so
@@ -523,7 +527,7 @@ The findings cluster into five themes:
 ### P6-01 — Instance-specific paths leak into tracked files
 
 - **Location:** `apps/web-dashboard/next-env.d.ts`, `apps/web-dashboard/tsconfig.json`
-- **Status:** Open
+- **Status:** **Open**
 - **Mechanism:** Next.js rewrites `next-env.d.ts` with the type path of
   whichever build directory the last process used, and reformats
   `tsconfig.json` when it adds an include. Running two instances leaves the
@@ -543,7 +547,7 @@ The findings cluster into five themes:
 
 - **Location:** `README.md` (the "Edge Shield" badge and the feature list),
   `edge/mobilecloud-shield/`
-- **Status:** Open
+- **Status:** **Fixed in this pass**
 - **Mechanism:** the README presents the WAF, the sliding-window rate limiter
   and the CrowdSec blocklist as platform protection. The crate is real, well
   written and tested — and it is wired to no listener at all (P1-06).
@@ -560,7 +564,7 @@ The findings cluster into five themes:
 ### P8-01 — Every route lives in one 3,784-line file
 
 - **Location:** `apps/web-dashboard/lib/server/api.ts`
-- **Status:** Open
+- **Status:** **Open**
 - **Mechanism:** authentication, sessions, domains, storage, teams, billing,
   webhooks, builds, the PoR endpoint and observability are all dispatched from
   one module.
@@ -576,7 +580,7 @@ The findings cluster into five themes:
 ### P9-01 — The operations scripts match processes by repository path
 
 - **Location:** `scripts/lib/instances.ps1` (`Test-McOwnedProcess`)
-- **Status:** Open
+- **Status:** **Open**
 - **Mechanism:** a process is considered owned when its command line contains
   the repository path *and* the web-dashboard path. The scripts additionally
   require the process to own the instance's port, and the supervisor is stopped

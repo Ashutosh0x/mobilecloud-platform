@@ -63,6 +63,22 @@ pub struct ShieldLayer {
     state: ShieldState,
 }
 
+impl ShieldState {
+    /// Create a state from the three components.
+    pub fn new(
+        blocklist: Blocklist,
+        rate_limiter: SlidingWindowLimiter,
+        waf: WafEngine,
+    ) -> Self {
+        Self {
+            blocklist,
+            rate_limiter,
+            waf: Arc::new(waf),
+            trusted_proxies: Arc::new(HashSet::new()),
+        }
+    }
+}
+
 impl ShieldLayer {
     /// Create a new `ShieldLayer` from the given shield components.
     pub fn new(
@@ -116,6 +132,13 @@ impl<S> Layer<S> for ShieldLayer {
 pub struct ShieldService<S> {
     inner: S,
     state: ShieldState,
+}
+
+impl<S> ShieldService<S> {
+    /// Wrap a service with the shield.
+    pub fn new(inner: S, state: ShieldState) -> Self {
+        Self { inner, state }
+    }
 }
 
 impl<S, ReqBody> Service<Request<ReqBody>> for ShieldService<S>
@@ -201,6 +224,53 @@ where
             let req = Request::from_parts(parts, body);
             inner.call(req).await
         })
+    }
+}
+
+// ───────────────────── evaluation ─────────────────────────────────
+
+/// The outcome of the shield's checks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Verdict {
+    /// The request may proceed.
+    Allow,
+    /// The client is on the blocklist.
+    Blocked { reason: String },
+    /// The client exceeded its rate limit.
+    RateLimited { retry_after_secs: u64 },
+    /// The request matched a WAF rule.
+    WafBlocked { rule_id: String, description: String },
+}
+
+/// Runs the shield's checks against a request without producing a response.
+///
+/// This is the same decision the tower service makes, exposed so that a
+/// server whose response type is fixed — axum's router, for instance — can
+/// apply the shield without changing the type it returns.
+pub fn evaluate(parts: &http::request::Parts, peer: Option<SocketAddr>, state: &ShieldState) -> Verdict {
+    let ip = extract_client_ip(&parts.headers, peer, &state.trusted_proxies);
+
+    if let Some(reason) = state.blocklist.is_blocked(&ip) {
+        return Verdict::Blocked {
+            reason: reason.reason,
+        };
+    }
+
+    if let Err(exceeded) = state.rate_limiter.check(ip) {
+        return Verdict::RateLimited {
+            retry_after_secs: exceeded.retry_after_secs,
+        };
+    }
+
+    match state.waf.inspect(parts, None) {
+        WafVerdict::Block {
+            rule_id,
+            description,
+        } => Verdict::WafBlocked {
+            rule_id,
+            description,
+        },
+        WafVerdict::Allow => Verdict::Allow,
     }
 }
 

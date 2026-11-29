@@ -14,6 +14,7 @@ name = "mc-tunnel-relay"
 path = "src/bin/relay.rs"
 
 [dependencies]
+mobilecloud-shield = { path = "../mobilecloud-shield" }
 tokio = { version = "1", features = ["full"] }
 tokio-tungstenite = { version = "0.24", features = ["native-tls"] }
 tokio-util = { version = "0.7", features = ["compat"] }

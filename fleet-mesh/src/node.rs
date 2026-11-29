@@ -67,6 +67,32 @@ pub struct NodeCapabilities {
     pub app_version: String,
 }
 
+impl NodeCapabilities {
+    /// The bounds a node's self-reported capabilities must satisfy.
+    ///
+    /// The scheduler ranks nodes by exactly these numbers, so they are checked
+    /// before they are stored.
+    pub fn validate(&self) -> Result<(), String> {
+        const MAX_CORES: u32 = 256;
+        const MAX_RAM_MB: u64 = 4 * 1024 * 1024;
+        const MAX_STORAGE_MB: u64 = 64 * 1024 * 1024;
+        const MAX_NPU_TOPS: u32 = 10_000;
+        if self.cpu_cores == 0 || self.cpu_cores > MAX_CORES {
+            return Err(format!("cpu_cores must be between 1 and {MAX_CORES}"));
+        }
+        if self.ram_mb == 0 || self.ram_mb > MAX_RAM_MB {
+            return Err(format!("ram_mb must be between 1 and {MAX_RAM_MB}"));
+        }
+        if self.storage_mb > MAX_STORAGE_MB {
+            return Err(format!("storage_mb must not exceed {MAX_STORAGE_MB}"));
+        }
+        if self.npu_tops > MAX_NPU_TOPS {
+            return Err(format!("npu_tops must not exceed {MAX_NPU_TOPS}"));
+        }
+        Ok(())
+    }
+}
+
 /// Full information about a fleet node.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NodeInfo {
@@ -143,10 +169,28 @@ pub enum HeartbeatOutcome {
 pub struct FleetRegistry {
     nodes: Arc<DashMap<NodeId, NodeInfo>>,
     revoked: Arc<DashSet<NodeId>>,
+    /// The device keys that were revoked. A revoked device may not enrol
+    /// again under a fresh node id.
+    revoked_devices: Arc<DashSet<String>>,
     local_node_id: NodeId,
 }
 
 impl FleetRegistry {
+    /// Revoke a device by its public key.
+    ///
+    /// The revocation follows the *device*, not the node id: a device that
+    /// enrols again would otherwise get a fresh id and a clean record.
+    pub fn revoke_device(&self, device_key_hex: &str) {
+        self.revoked_devices
+            .insert(device_key_hex.trim().to_ascii_lowercase());
+    }
+
+    /// True when the device key has been revoked.
+    pub fn is_device_revoked(&self, device_key_hex: &str) -> bool {
+        self.revoked_devices
+            .contains(&device_key_hex.trim().to_ascii_lowercase())
+    }
+
     pub fn new(local_node: NodeInfo) -> Self {
         let id = local_node.id.clone();
         let nodes = Arc::new(DashMap::new());
@@ -154,6 +198,7 @@ impl FleetRegistry {
         Self {
             nodes,
             revoked: Arc::new(DashSet::new()),
+            revoked_devices: Arc::new(DashSet::new()),
             local_node_id: id,
         }
     }
@@ -323,6 +368,10 @@ impl FleetRegistry {
             summary.total_nodes += 1;
             if node.is_available() && !self.revoked.contains(&node.id) {
                 summary.online_nodes += 1;
+            }
+            // A revoked node's capacity is not capacity.
+            if self.revoked.contains(&node.id) {
+                continue;
             }
             summary.total_cores += node.capabilities.cpu_cores;
             summary.total_ram_mb += node.capabilities.ram_mb;

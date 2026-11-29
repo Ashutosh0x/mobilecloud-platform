@@ -87,6 +87,10 @@ pub struct EnrollResponse {
 #[derive(Debug, Deserialize)]
 pub struct HeartbeatRequest {
     pub seq: u64,
+    /// The time the heartbeat was signed, in milliseconds. It bounds how long
+    /// a captured signature stays usable.
+    #[serde(default)]
+    pub timestamp_ms: u64,
     pub signature_hex: String,
 }
 
@@ -122,6 +126,23 @@ async fn enroll(
         );
     };
 
+    // The scheduler ranks nodes by their capabilities, so the numbers a node
+    // reports about itself are bounded before they are stored. Without this a
+    // node could enrol with nine thousand cores and take every placement.
+    if let Err(error) = req.capabilities.validate() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": error })),
+        );
+    }
+    // A revoked device may not come back under a new node id: the
+    // revocation follows the device key, which the node has to prove.
+    if state.registry.is_device_revoked(&req.device_public_key_hex) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "error": "device revoked" })),
+        );
+    }
     let node = NodeInfo::new(req.hostname, ip, req.port, req.role, req.capabilities);
     let id = state.registry.join(node);
     state
@@ -165,7 +186,26 @@ async fn heartbeat(
         );
     };
 
-    let message = format!("enroll:{}:{}", node_id.as_str(), req.seq);
+    // The heartbeat signature is domain-separated from the enrolment one and
+    // carries a timestamp, so a captured signature cannot be replayed later.
+    let message = format!(
+        "heartbeat:{}:{}:{}",
+        node_id.as_str(),
+        req.seq,
+        req.timestamp_ms
+    );
+    // The signature is only useful for a short window: a captured one must
+    // not stay valid for the life of the node.
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    if req.timestamp_ms == 0 || now_ms.abs_diff(req.timestamp_ms) > 300_000 {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "error": "stale heartbeat" })),
+        );
+    }
     if !verify_signature(&public_key, message.as_bytes(), &signature) {
         return (
             StatusCode::UNAUTHORIZED,
@@ -349,7 +389,11 @@ mod tests {
         if let Some(auth) = auth {
             builder = builder.header("authorization", auth);
         }
-        let body = serde_json::json!({ "seq": seq, "signature_hex": sig_hex });
+        let body = serde_json::json!({
+            "seq": seq,
+            "timestamp_ms": heartbeat_timestamp(),
+            "signature_hex": sig_hex,
+        });
         builder
             .body(Body::from(serde_json::to_vec(&body).expect("serialize")))
             .expect("build request")
@@ -380,9 +424,36 @@ mod tests {
         serde_json::from_slice(&bytes).expect("parse json")
     }
 
+    /// The bytes a heartbeat signs: domain-separated from the enrolment
+    /// message and carrying the time it was signed.
     fn heartbeat_sig(identity: &DeviceIdentity, node_id: &str, seq: u64) -> String {
-        let message = format!("enroll:{node_id}:{seq}");
+        let message = format!(
+            "heartbeat:{node_id}:{seq}:{}",
+            heartbeat_timestamp()
+        );
         hex::encode(identity.sign(message.as_bytes()))
+    }
+
+    /// The timestamp the tests sign with.
+    ///
+    /// It is fixed for the life of the test: the signature and the request
+    /// have to carry the same value, and it has to be inside the freshness
+    /// window the server checks.
+    fn heartbeat_timestamp() -> u64 {
+        thread_local! {
+            static TIMESTAMP: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+        }
+        TIMESTAMP.with(|cell| {
+            if cell.get() == 0 {
+                cell.set(
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .expect("clock")
+                        .as_millis() as u64,
+                );
+            }
+            cell.get()
+        })
     }
 
     async fn enroll_ok(state: &Arc<FleetApiState>, identity: &DeviceIdentity) -> String {

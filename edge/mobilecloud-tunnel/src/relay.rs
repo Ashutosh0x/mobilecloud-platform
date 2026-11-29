@@ -134,6 +134,39 @@ pub fn may_claim_name(current_owner: Option<&str>, owner: &str) -> bool {
     }
 }
 
+/// The shield's state for this relay.
+///
+/// The public listener is the only part of the platform a stranger can reach,
+/// so the WAF, the per-IP rate limiter and the IP blocklist apply here.
+fn shield_state() -> &'static mobilecloud_shield::middleware::ShieldState {
+    use mobilecloud_shield::blocklist::Blocklist;
+    use mobilecloud_shield::middleware::ShieldState;
+    use mobilecloud_shield::rate_limiter::{RateLimiterConfig, SlidingWindowLimiter};
+    use mobilecloud_shield::waf::WafEngine;
+    use std::sync::OnceLock;
+    use std::time::Duration;
+
+    static STATE: OnceLock<ShieldState> = OnceLock::new();
+    STATE.get_or_init(|| {
+        let max_requests = std::env::var("MOBILECLOUD_SHIELD_RATE_LIMIT")
+            .ok()
+            .and_then(|raw| raw.trim().parse::<u64>().ok())
+            .unwrap_or(600);
+        let limiter = SlidingWindowLimiter::with_config(RateLimiterConfig {
+            max_requests_per_window: max_requests,
+            window_duration: Duration::from_secs(60),
+            cleanup_interval: Duration::from_secs(120),
+        });
+        let mut blocklist = Blocklist::new();
+        if let Ok(path) = std::env::var("MOBILECLOUD_SHIELD_BLOCKLIST") {
+            if let Err(error) = blocklist.load_from_file(std::path::Path::new(&path)) {
+                warn!(%path, %error, "shield: could not load the blocklist");
+            }
+        }
+        ShieldState::new(blocklist, limiter, WafEngine::with_defaults())
+    })
+}
+
 // ───────────────────── relay config ─────────────────────────────
 
 /// Configuration for the tunnel relay.
@@ -531,6 +564,38 @@ async fn handle_public_request(
     domain: &str,
     registry: &ServiceRegistry,
 ) -> Result<Response<Full<Bytes>>, hyper::Error> {
+    // The shield's checks: blocklist, per-IP rate limit, WAF.
+    let (parts, body) = req.into_parts();
+    let peer = parts
+        .extensions
+        .get::<mobilecloud_shield::middleware::ConnectInfo<std::net::SocketAddr>>()
+        .map(|info| info.0);
+    match mobilecloud_shield::middleware::evaluate(&parts, peer, shield_state()) {
+        mobilecloud_shield::middleware::Verdict::Allow => {}
+        mobilecloud_shield::middleware::Verdict::Blocked { reason } => {
+            warn!(%reason, "shield: blocked by the blocklist");
+            return Ok(error_response(StatusCode::FORBIDDEN, "blocked"));
+        }
+        mobilecloud_shield::middleware::Verdict::RateLimited { retry_after_secs } => {
+            warn!(retry_after_secs, "shield: rate limit exceeded");
+            return Ok(error_response(
+                StatusCode::TOO_MANY_REQUESTS,
+                "too many requests",
+            ));
+        }
+        mobilecloud_shield::middleware::Verdict::WafBlocked {
+            rule_id,
+            description,
+        } => {
+            warn!(%rule_id, %description, "shield: blocked by the WAF");
+            return Ok(error_response(
+                StatusCode::FORBIDDEN,
+                "blocked by the web application firewall",
+            ));
+        }
+    }
+    let req = hyper::Request::from_parts(parts, body);
+
     let host = req
         .headers()
         .get(hyper::header::HOST)

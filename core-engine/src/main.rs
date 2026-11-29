@@ -29,6 +29,7 @@ use tokio::sync::{broadcast, Semaphore};
 use tracing::{error, info, warn};
 
 use deployment_auth::deployment_auth;
+pub(crate) use mobilecloud_shield::middleware::Verdict as ShieldVerdict;
 
 use builder::{
     atomic_promoter, bun_runner, framework_detector, git_cloner, DeployRecord, DeploymentStore,
@@ -330,7 +331,38 @@ async fn operator_auth(
                 .into_response();
         }
     }
-    let mut response = next.run(request).await;
+    // The shield: blocklist, per-IP rate limit, WAF. The same three checks
+    // the edge shield crate performs, applied here so the operator API is
+    // actually protected.
+    let (parts, body) = request.into_parts();
+    let peer = parts
+        .extensions
+        .get::<axum::extract::ConnectInfo<SocketAddr>>()
+        .map(|info| info.0);
+    match mobilecloud_shield::middleware::evaluate(&parts, peer, shield_state()) {
+        mobilecloud_shield::middleware::Verdict::Allow => {}
+        mobilecloud_shield::middleware::Verdict::Blocked { reason } => {
+            warn!(%reason, "shield: blocked by the blocklist");
+            return (StatusCode::FORBIDDEN, "blocked").into_response();
+        }
+        mobilecloud_shield::middleware::Verdict::RateLimited { retry_after_secs } => {
+            warn!(retry_after_secs, "shield: rate limit exceeded");
+            let mut response = (StatusCode::TOO_MANY_REQUESTS, "too many requests").into_response();
+            if let Ok(value) = header::HeaderValue::from_str(&retry_after_secs.to_string()) {
+                response.headers_mut().insert(header::RETRY_AFTER, value);
+            }
+            return response;
+        }
+        mobilecloud_shield::middleware::Verdict::WafBlocked {
+            rule_id,
+            description,
+        } => {
+            warn!(%rule_id, %description, "shield: blocked by the WAF");
+            return (StatusCode::FORBIDDEN, "blocked by the web application firewall").into_response();
+        }
+    }
+
+    let mut response = next.run(axum::extract::Request::from_parts(parts, body)).await;
     response.headers_mut().insert(
         header::CACHE_CONTROL,
         header::HeaderValue::from_static("no-store"),
@@ -789,6 +821,48 @@ fn operator_router(state: Arc<AppState>) -> Router {
         .with_state(state)
 }
 
+/// The shield's state for this deployment.
+///
+/// The WAF, the per-IP rate limiter and the IP blocklist are only protection if
+/// something applies them, so the engine applies them to both of its
+/// listeners. The rate limit is generous by default — the console, the CLI and
+/// the tunnel client all talk to the operator API — and it is configurable.
+pub(crate) fn shield_state() -> &'static mobilecloud_shield::middleware::ShieldState {
+    use mobilecloud_shield::blocklist::Blocklist;
+    use mobilecloud_shield::middleware::ShieldState;
+    use mobilecloud_shield::rate_limiter::{RateLimiterConfig, SlidingWindowLimiter};
+    use mobilecloud_shield::waf::WafEngine;
+    use std::sync::OnceLock;
+    use std::time::Duration;
+
+    static STATE: OnceLock<ShieldState> = OnceLock::new();
+    STATE.get_or_init(|| {
+        let max_requests = std::env::var("MOBILECLOUD_SHIELD_RATE_LIMIT")
+            .ok()
+            .and_then(|raw| raw.trim().parse::<u64>().ok())
+            .unwrap_or(600);
+        let limiter = SlidingWindowLimiter::with_config(RateLimiterConfig {
+            max_requests_per_window: max_requests,
+            window_duration: Duration::from_secs(60),
+            cleanup_interval: Duration::from_secs(120),
+        });
+        let mut blocklist = Blocklist::new();
+        if let Ok(path) = std::env::var("MOBILECLOUD_SHIELD_BLOCKLIST") {
+            if let Err(error) = blocklist.load_from_file(std::path::Path::new(&path)) {
+                warn!(%path, %error, "shield: could not load the blocklist");
+            }
+        }
+        ShieldState::new(blocklist, limiter, WafEngine::with_defaults())
+    })
+}
+
+/// The peer address of a request, when the server attached it.
+fn request_peer(req: &axum::extract::Request) -> Option<SocketAddr> {
+    req.extensions()
+        .get::<axum::extract::ConnectInfo<SocketAddr>>()
+        .map(|info| info.0)
+}
+
 fn deployment_router(state: Arc<AppState>) -> Router {
     // A project token or the operator token is required. A single-project
     // engine is public only when MOBILECLOUD_DEPLOYMENT_PUBLIC=1, and only
@@ -887,10 +961,18 @@ async fn run() -> anyhow::Result<()> {
         let _ = shutdown.send(true);
     });
     tokio::try_join!(
-        axum::serve(control, operator_router(state.clone())).with_graceful_shutdown(async move {
+        axum::serve(
+            control,
+            operator_router(state.clone()).into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .with_graceful_shutdown(async move {
             let _ = control_shutdown.changed().await;
         }),
-        axum::serve(deploy, deployment_router(state)).with_graceful_shutdown(async move {
+        axum::serve(
+            deploy,
+            deployment_router(state).into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .with_graceful_shutdown(async move {
             let _ = deploy_shutdown.changed().await;
         }),
     )?;

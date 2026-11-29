@@ -72,7 +72,8 @@ pub async fn deployment_auth(
     request: Request,
     next: Next,
 ) -> Response {
-    let headers = request.headers();
+    let (parts, body) = request.into_parts();
+    let headers = &parts.headers;
     let host = headers
         .get(header::HOST)
         .and_then(|value| value.to_str().ok());
@@ -82,7 +83,40 @@ pub async fn deployment_auth(
         return (StatusCode::NOT_FOUND, "unknown deployment host").into_response();
     };
 
-    let tokens = project_tokens();
+    // The shield: blocklist, per-IP rate limit, WAF. The public face of a
+    // project gets the same protection as the operator API.
+    let peer = parts
+        .extensions
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .map(|info| info.0);
+    match mobilecloud_shield::middleware::evaluate(&parts, peer, crate::shield_state()) {
+        crate::ShieldVerdict::Allow => {}
+        crate::ShieldVerdict::Blocked { reason } => {
+            tracing::warn!(%reason, "shield: blocked by the blocklist");
+            return (StatusCode::FORBIDDEN, "blocked").into_response();
+        }
+        crate::ShieldVerdict::RateLimited { retry_after_secs } => {
+            tracing::warn!(retry_after_secs, "shield: rate limit exceeded");
+            let mut response = (StatusCode::TOO_MANY_REQUESTS, "too many requests").into_response();
+            if let Ok(value) = axum::http::HeaderValue::from_str(&retry_after_secs.to_string()) {
+                response.headers_mut().insert(axum::http::header::RETRY_AFTER, value);
+            }
+            return response;
+        }
+        crate::ShieldVerdict::WafBlocked {
+            rule_id,
+            description,
+        } => {
+            tracing::warn!(%rule_id, %description, "shield: blocked by the WAF");
+            return (
+                StatusCode::FORBIDDEN,
+                "blocked by the web application firewall",
+            )
+                .into_response();
+        }
+    }
+
+        let tokens = project_tokens();
     let project_token = tokens
         .iter()
         .find(|(name, _)| name.eq_ignore_ascii_case(&project))
@@ -110,7 +144,7 @@ pub async fn deployment_auth(
             .into_response();
     }
 
-    let mut response = next.run(request).await;
+    let mut response = next.run(Request::from_parts(parts, body)).await;
     response.headers_mut().insert(
         header::CACHE_CONTROL,
         header::HeaderValue::from_static("no-store"),

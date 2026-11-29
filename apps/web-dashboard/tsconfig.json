@@ -37,7 +37,8 @@
     ".next-operator/types/**/*.ts",
     ".next-production/types/**/*.ts",
     ".next/types/**/*.ts",
-    "next-env.d.ts"
+    "next-env.d.ts",
+    ".next-dev-3232/types/**/*.ts"
   ],
   "exclude": [
     "node_modules"
