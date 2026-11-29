@@ -13,8 +13,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -59,15 +57,6 @@ import java.util.Locale
  * REAL fail-closed controller (persisted; gates future submission paths;
  * also tripped by the thermal supervisor).
  */
-private data class SpecimenTrade(
-    val time: String,
-    val bundleId: String,
-    val route: String,
-    val profit: String,
-    val bps: String,
-    val toxic: Boolean = false,
-)
-
 @Composable
 fun TradingScreen() {
     val context = LocalContext.current
@@ -75,15 +64,6 @@ fun TradingScreen() {
     val haltState by TradingEngineController.state.collectAsState()
     val mode by NodeModeState.mode.collectAsState()
     val haptics = LocalHapticFeedback.current
-
-    val feed = remember {
-        listOf(
-            SpecimenTrade("14:02:11.428", "#8912 (specimen)", "Backpack ($88.40) → Raydium ($88.58)", "+$9.00 est. (not realized)", "16.2 bps"),
-            SpecimenTrade("14:02:08.114", "#8911 (specimen)", "Backpack ($88.35) → Orca ($88.51)", "+$19.20 est. (not realized)", "18.1 bps"),
-            SpecimenTrade("14:01:55.802", "#8910 (specimen)", "Toxic Arb Detected → Competitor Front-Run", "$0.00 · reverted inside VM", "—", toxic = true),
-            SpecimenTrade("14:01:41.770", "#8909 (specimen)", "Backpack ($88.41) → Raydium ($88.55)", "+$7.00 est. (not realized)", "15.8 bps"),
-        )
-    }
 
     Column(
         modifier = Modifier
@@ -101,74 +81,28 @@ fun TradingScreen() {
         ModeCard(
             modeLabel = mode.label,
             modeColor = Aurora.Amber,
-            detail = "No venue API clients are configured. Nothing below was executed on-chain; estimated profit is NOT realized profit. Proof of execution will require transaction signatures + wallet reconciliation.",
+            detail = "PAPER MODE. This phone does not hold a signing key and cannot select mainnet. No transaction hash is shown because none has been returned.",
         )
 
         Spacer(Modifier.height(13.dp))
 
-        // ---- Specimen quotes (big mono) ----
         GlowCard(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(16.dp)) {
-                SectionLabel("SPECIMEN QUOTES — ANT / USDC (NOT LIVE)")
-                Spacer(Modifier.height(12.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Backpack CLOB: \$88.40", color = Aurora.TextHi, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, fontFamily = AppFonts.Mono)
-                    Spacer(Modifier.width(10.dp))
-                    Text("▶", color = Aurora.Blue, fontSize = 16.sp)
-                    Spacer(Modifier.width(10.dp))
-                    Text("Raydium AMM:", color = Aurora.TextHi, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, fontFamily = AppFonts.Mono)
-                    Text("\$88.58", color = Aurora.TextHi, fontSize = 17.sp, fontWeight = FontWeight.Bold, fontFamily = AppFonts.Mono)
-                }
-                Spacer(Modifier.height(10.dp))
+                SectionLabel("PAPER MODE")
+                Spacer(Modifier.height(8.dp))
+                Text("No quotes", color = Aurora.TextHi, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+                Spacer(Modifier.height(6.dp))
                 Text(
-                    "Illustrative dislocation: +18.4 bps — a live adapter must recompute from real order books",
-                    color = Aurora.TextLow,
-                    fontSize = 11.sp,
+                    "A live price needs a venue feed. This screen does not invent one. The engine caps slippage at 15 bps and a position at 2.5% of equity before any future submission.",
+                    color = Aurora.TextMid,
+                    fontSize = 13.sp,
                 )
-            }
-        }
-
-        Spacer(Modifier.height(15.dp))
-
-        SectionLabel("SPECIMEN EXECUTION FEED (ILLUSTRATIVE FORMAT)")
-        Spacer(Modifier.height(8.dp))
-
-        feed.forEach { trade ->
-            GlowCard(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 5.dp),
-                background = Aurora.CardAlt,
-                corner = 14.dp,
-                glow = if (trade.toxic) Aurora.Red.copy(alpha = 0.4f) else Aurora.Border,
-            ) {
-                Column(Modifier.padding(13.dp)) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(
-                            "${trade.time} • ${trade.bundleId}",
-                            color = Aurora.TextLow,
-                            fontSize = 10.5.sp,
-                            fontFamily = AppFonts.Mono,
-                        )
-                        SpecimenBadge()
-                    }
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        trade.route,
-                        color = if (trade.toxic) Aurora.Red else Aurora.TextHi,
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.Medium,
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(
-                            "Est. Profit: ${trade.profit}",
-                            color = if (trade.toxic) Aurora.TextLow else Aurora.TextMid,
-                            fontSize = 11.5.sp,
-                        )
-                        Text(trade.bps, color = Aurora.Cyan, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, fontFamily = AppFonts.Mono)
-                    }
-                }
+                Spacer(Modifier.height(10.dp))
+                Text("Network: paper", color = Aurora.TextLow, fontSize = 12.sp, fontFamily = AppFonts.Mono)
+                Text("Testnet authorization: not available on this device", color = Aurora.TextLow, fontSize = 12.sp, fontFamily = AppFonts.Mono)
+                Text("Mainnet: disabled", color = Aurora.TextLow, fontSize = 12.sp, fontFamily = AppFonts.Mono)
+                Text("Transaction hash: none returned", color = Aurora.TextLow, fontSize = 12.sp, fontFamily = AppFonts.Mono)
+                Text("Reconciliation: this phone cannot resubmit a payment", color = Aurora.TextLow, fontSize = 12.sp, fontFamily = AppFonts.Mono)
             }
         }
 
@@ -255,21 +189,6 @@ fun TradingScreen() {
             )
         }
     }
-}
-
-@Composable
-private fun SpecimenBadge() {
-    Text(
-        "SPECIMEN",
-        color = Aurora.Periwinkle,
-        fontSize = 10.sp,
-        fontWeight = FontWeight.Bold,
-        letterSpacing = 0.8.sp,
-        modifier = Modifier
-            .clip(RoundedCornerShape(5.dp))
-            .background(Aurora.Periwinkle.copy(alpha = 0.14f))
-            .padding(horizontal = 6.dp, vertical = 2.dp),
-    )
 }
 
 @Composable

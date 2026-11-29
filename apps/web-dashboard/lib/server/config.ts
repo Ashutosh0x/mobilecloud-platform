@@ -12,7 +12,8 @@ export type KeyProviderMode = "database" | "kms";
 
 export type ConfigCheck = { name: string; ok: boolean; detail: string };
 
-const WEAK_PASSWORDS = new Set(["changeme", "password", "admin", "secret", "test-operator-password", "mobilecloud"]);
+/** Passwords no account may set, whether provisioned or self-registered. */
+export const WEAK_PASSWORDS = new Set(["changeme", "password", "admin", "secret", "test-operator-password", "mobilecloud"]);
 
 function isOrigin(value: string, allowHttp: boolean): boolean {
   try {

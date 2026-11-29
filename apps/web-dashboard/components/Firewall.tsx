@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, 
 import * as echarts from "echarts";
 import { useCloud, type RangeKey } from "@/lib/store";
 import { Icon } from "./Icons";
+import { Select } from "./Select";
 import { SecurityScorePanel } from "./SecurityScore";
 import { ClientTime } from "./Time";
 
@@ -17,12 +18,14 @@ type FirewallEvent = {
   path: string; ip: string; at: number; method?: string | null; requestId?: string | null;
   userAgent?: string | null; host?: string | null; ja4?: string | null;
 };
-type TrafficRank = { value: string; count: number; country?: string };
-type TrafficBucket = { start: number; requests: number; allowed: number; denied: number; logged: number; rateLimited: number };
+type TrafficRank = { value: string; count: number; country?: string | null; asn?: number | null; asnName?: string | null };
+type TrafficBucket = { start: number; requests: number; allowed: number; denied: number; logged: number; rateLimited: number; challenged: number };
+type TrafficFirewall = { evaluated: number; allowed: number; denied: number; logged: number; rateLimited: number; challenged: number };
 type Traffic = {
-  window: string; requests: number; allowed: number; denied: number; challenged: null;
-  logged: number; rateLimited: number; buckets: TrafficBucket[]; topPaths: TrafficRank[];
+  window: string; requests: number; firewall: TrafficFirewall;
+  buckets: TrafficBucket[]; topPaths: TrafficRank[];
   topAgents: TrafficRank[]; topJa4: TrafficRank[]; topIps: TrafficRank[];
+  topAsns: { asn: number | null; name: string | null; count: number }[];
   distributionTotals: { path: number; ip: number; user_agent: number; ja4: number };
   crawlerTokens: TrafficRank[]; notes: string[];
 };
@@ -185,8 +188,8 @@ function OverviewTab({ traffic, range, rules, events, onJumpTraffic, onJumpAudit
       <section className="fw-metrics" aria-label="Firewall metrics">
         <Metric label="Requests observed" value={traffic?.requests} detail={`Control-plane API · ${rangeLabel}`} tone="blue" icon="chart" />
         <Metric label="Enabled rules" value={active} detail={`${rules.length - active} disabled`} tone="green" icon="shield" />
-        <Metric label="Blocked" value={traffic?.denied} detail="Matched deny rules" tone="red" icon="cross" />
-        <Metric label="Rate limited" value={traffic?.rateLimited} detail="HTTP 429 responses" tone="amber" icon="gauge" />
+        <Metric label="Blocked" value={traffic?.firewall.denied} detail="Enforced deny rules" tone="red" icon="cross" />
+        <Metric label="Rate limited" value={traffic?.firewall.rateLimited} detail="Rate-limit matches that returned 429" tone="amber" icon="gauge" />
       </section>
 
       <section className="fw-chart-card">
@@ -236,11 +239,11 @@ function TrafficTab({ traffic, events, range, live, error }: {
 
   const totals = useMemo(() => ({
     all: traffic?.requests ?? 0,
-    allowed: traffic?.allowed ?? 0,
-    denied: traffic?.denied ?? 0,
-    challenged: 0,
-    logged: traffic?.logged ?? 0,
-    rateLimited: traffic?.rateLimited ?? 0,
+    allowed: traffic?.firewall.allowed ?? 0,
+    denied: traffic?.firewall.denied ?? 0,
+    challenged: traffic?.firewall.challenged ?? 0,
+    logged: traffic?.firewall.logged ?? 0,
+    rateLimited: traffic?.firewall.rateLimited ?? 0,
   }), [traffic]);
 
   const rangeLabel = RANGES.find((r) => r.key === range)?.label ?? range;
@@ -262,7 +265,7 @@ function TrafficTab({ traffic, events, range, live, error }: {
         <ActionTab active={action === "all"} onClick={() => setAction("all")} icon="globe" label="All traffic" value={totals.all} color="#1685ff" />
         <ActionTab active={action === "allowed"} onClick={() => setAction("allowed")} icon="check" label="Allowed" value={totals.allowed} color={SERIES_META.allowed.color} />
         <ActionTab active={action === "denied"} onClick={() => setAction("denied")} icon="cross" label="Denied" value={totals.denied} color={SERIES_META.denied.color} />
-        <ActionTab active={action === "challenged"} onClick={() => setAction("challenged")} icon="warning" label="Challenged" value={totals.challenged} color={SERIES_META.challenged.color} hint="Not implemented" />
+        <ActionTab active={action === "challenged"} onClick={() => setAction("challenged")} icon="warning" label="Challenged" value={totals.challenged} color={SERIES_META.challenged.color} hint="Proof-of-work challenges issued" />
         <ActionTab active={action === "logged"} onClick={() => setAction("logged")} icon="logs" label="Logged" value={totals.logged} color={SERIES_META.logged.color} />
         <ActionTab active={action === "rateLimited"} onClick={() => setAction("rateLimited")} icon="gauge" label="Rate limited" value={totals.rateLimited} color={SERIES_META.rateLimited.color} />
       </div>
@@ -355,7 +358,7 @@ function TrafficChart({ traffic, height = 320, action = "all", compact = false }
     }
     const times = buckets.map((b) => b.start);
     const bucketValue = (b: TrafficBucket, key: keyof typeof SERIES_META) =>
-      key === "challenged" ? 0 : b[key as "allowed" | "denied" | "logged" | "rateLimited"];
+      b[key as "allowed" | "denied" | "logged" | "rateLimited" | "challenged"];
     const seriesDefs = (Object.keys(SERIES_META) as (keyof typeof SERIES_META)[]).map((key) => {
       const meta = SERIES_META[key];
       return {
@@ -482,7 +485,7 @@ function IPInvestigation({ detail }: { detail: IpDetail }) {
 }
 
 // helper type alias for the memo return
-type IpDetail = { ip: string; country?: string; count: number; paths: [string, number][]; rules: [string, number][]; actions: [string, number][]; uas: [string, number][]; ja4s: [string, number][]; lastSeen?: number };
+type IpDetail = { ip: string; country?: string | null; count: number; paths: [string, number][]; rules: [string, number][]; actions: [string, number][]; uas: [string, number][]; ja4s: [string, number][]; lastSeen?: number };
 
 function RequestInspection({ event }: { event: FirewallEvent }) {
   return (
@@ -586,15 +589,9 @@ function RulesTab() {
           <div className="fw-form-grid">
             <label>Rule name<input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} maxLength={80} required placeholder="Block suspicious path" /></label>
             <label>Description<input value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} maxLength={160} placeholder="Optional note" /></label>
-            <label>Action<select value={form.action} onChange={(e) => setForm({ ...form, action: e.target.value })}>
-              <option value="allow">Allow and stop</option><option value="deny">Block</option><option value="log">Log and continue</option><option value="rate_limit">Rate limit</option>
-            </select></label>
-            <label>Match field<select value={form.matchKey} onChange={(e) => setForm({ ...form, matchKey: e.target.value })}>
-              <option value="path">Request path</option><option value="method">HTTP method</option><option value="ip">Client IP</option><option value="header">HTTP header</option><option value="ja4">JA4 header</option><option value="user_agent">User-Agent</option><option value="host">Host</option>
-            </select></label>
-            <label>Operator<select value={form.matchOp} onChange={(e) => setForm({ ...form, matchOp: e.target.value })}>
-              <option value="starts_with">Starts with</option><option value="equals">Equals</option><option value="contains">Contains</option><option value="cidr">CIDR range</option>
-            </select></label>
+            <label>Action<Select ariaLabel="Action" value={form.action} options={[{ value: "allow", label: "Allow and stop" }, { value: "deny", label: "Block" }, { value: "log", label: "Log and continue" }, { value: "rate_limit", label: "Rate limit" }] } onValueChange={ (next) => setForm({ ...form, action: next }) } /></label>
+            <label>Match field<Select ariaLabel="Match field" value={form.matchKey} options={[{ value: "path", label: "Request path" }, { value: "method", label: "HTTP method" }, { value: "ip", label: "Client IP" }, { value: "header", label: "HTTP header" }, { value: "ja4", label: "JA4 header" }, { value: "user_agent", label: "User-Agent" }, { value: "host", label: "Host" }] } onValueChange={(next) => setForm({ ...form, matchKey: next })} /></label>
+            <label>Operator<Select ariaLabel="Operator" value={form.matchOp} options={[{ value: "starts_with", label: "Starts with" }, { value: "equals", label: "Equals" }, { value: "contains", label: "Contains" }, { value: "cidr", label: "CIDR range" }] } onValueChange={(next) => setForm({ ...form, matchOp: next })} /></label>
             {form.matchKey === "header" && <label>Header name<input value={form.headerName} onChange={(e) => setForm({ ...form, headerName: e.target.value })} required placeholder="x-forwarded-host" /></label>}
             <label className="fw-form-value">{form.matchKey === "ip" && form.matchOp === "cidr" ? "IPv4 or IPv6 CIDR" : "Match value"}
               <input value={form.matchValue} onChange={(e) => setForm({ ...form, matchValue: e.target.value })} required placeholder={form.matchKey === "ip" && form.matchOp === "cidr" ? "203.0.113.0/24" : "Enter value"} />
@@ -654,9 +651,7 @@ function AuditLog({ events }: { events: FirewallEvent[] }) {
         <div><h3>Security audit log</h3><p className="sub">Persisted rule matches · newest first · {filtered.length} shown</p></div>
         <div className="fw-audit-tools">
           <input type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search path, IP, rule…" aria-label="Search audit events" />
-          <select value={af} onChange={(e) => setAf(e.target.value)} aria-label="Filter by action">
-            <option value="all">All actions</option><option value="allow">Allow</option><option value="deny">Block</option><option value="log">Log</option><option value="rate_limit">Rate limit</option>
-          </select>
+          <Select ariaLabel="Filter by action" value={af} fill options={[{ value: "all", label: "All actions" }, { value: "allow", label: "Allow" }, { value: "deny", label: "Block" }, { value: "log", label: "Log" }, { value: "rate_limit", label: "Rate limit" }] } onValueChange={setAf} />
         </div>
       </div>
       <div className="fw-audit-list">

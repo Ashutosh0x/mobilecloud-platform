@@ -15,11 +15,11 @@ function db() {
     CREATE TABLE firewall_events (
       id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, rule_id TEXT, action TEXT NOT NULL,
       path TEXT NOT NULL, ip TEXT NOT NULL, at INTEGER NOT NULL, user_agent TEXT, host TEXT, ja4 TEXT,
-      method TEXT, request_id TEXT
+      method TEXT, request_id TEXT, enforced INTEGER NOT NULL DEFAULT 1
     );
     CREATE TABLE requests (
       id TEXT PRIMARY KEY, owner_id TEXT, path TEXT NOT NULL, status INTEGER NOT NULL,
-      duration_ms INTEGER NOT NULL, at INTEGER NOT NULL, user_agent TEXT, host TEXT, ja4 TEXT, ip TEXT, method TEXT, request_id TEXT
+      duration_ms INTEGER NOT NULL, at INTEGER NOT NULL, user_agent TEXT, host TEXT, ja4 TEXT, ip TEXT, ip_source TEXT, method TEXT, request_id TEXT
     );
   `);
   return database;
@@ -77,19 +77,29 @@ test("the first matching priority rule wins and allow short-circuits later block
   assert.deepEqual({ ...event }, { action: "allow", method: "POST", request_id: "req-audit-42" });
 });
 
-test("traffic counts stored statuses and leaves challenge empty", () => {
+test("traffic separates control-plane requests from firewall decisions", () => {
   const database = db();
   const now = Date.now();
+  // Two stored control-plane requests (a 200 and a 429) and one enforced deny
+  // event. Under the honest contract, the successful 200 is NOT an allow:
+  // the firewall dimension comes only from firewall_events.
   database.prepare("INSERT INTO requests (id, owner_id, path, status, duration_ms, at, ip) VALUES ('a', 'owner', '/projects', 200, 4, ?, '203.0.113.10')").run(now);
   database.prepare("INSERT INTO requests (id, owner_id, path, status, duration_ms, at, ip) VALUES ('b', 'owner', '/projects', 429, 4, ?, '203.0.113.10')").run(now);
-  database.prepare("INSERT INTO firewall_events (id, owner_id, action, path, ip, at) VALUES ('e', 'owner', 'deny', '/projects', '203.0.113.10', ?)").run(now);
+  database.prepare("INSERT INTO firewall_events (id, owner_id, action, path, ip, at, enforced) VALUES ('e', 'owner', 'deny', '/projects', '203.0.113.10', ?, 1)").run(now);
   const summary = trafficSummary(database, "owner", "24h");
   assert.equal(summary.requests, 2);
-  assert.equal(summary.allowed, 1);
-  assert.equal(summary.rateLimited, 1);
-  assert.equal(summary.denied, 1);
-  assert.equal(summary.challenged, null);
+  assert.equal(summary.firewall.allowed, 0, "a successful HTTP status is never a firewall allow");
+  assert.equal(summary.firewall.denied, 1);
+  assert.equal(summary.firewall.rateLimited, 0, "a stored 429 status is not a rate-limit decision");
+  assert.equal(summary.firewall.challenged, 0);
   assert.equal(summary.topIps[0]?.value, "203.0.113.10");
-  assert.deepEqual(summary.topIps[0] && "country" in summary.topIps[0] ? summary.topIps[0].country : undefined, undefined);
+  // An IP with no geo record carries explicit nulls rather than missing keys,
+  // so every row of the ranking has the same shape.
+  assert.deepEqual(
+    summary.topIps[0] ? { country: summary.topIps[0].country, asn: summary.topIps[0].asn, asnName: summary.topIps[0].asnName } : null,
+    { country: null, asn: null, asnName: null },
+  );
   assert.ok(summary.buckets.length >= 24, "the chart should include empty time buckets");
+  assert.equal(summary.buckets[0]?.requests, 0, "an empty bucket is zero observations, not interpolated traffic");
+  assert.ok(summary.scope.requestsScope.length > 0, "the scope metadata names what was measured");
 });

@@ -4,6 +4,10 @@ import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import type { Deployment, Domain } from "@/lib/types";
 import { formatBytes } from "@/lib/format";
 import { useCloud } from "@/lib/store";
+import { Select } from "@/components/Select";
+import { PasskeyPanel } from "@/components/PasskeyPanel";
+import { TotpPanel } from "@/components/TotpPanel";
+import { NotificationPreferences } from "@/components/NotificationPreferences";
 import { ClientTime, Duration } from "./Time";
 import { DomainAnnouncer, DomainDnsCard, SignalTiles, StatusPill } from "./DomainDnsCard";
 import { TimeseriesChart } from "./UiKit";
@@ -86,9 +90,12 @@ export function ProjectsView() {
           }, setToast, "Project saved").finally(() => setSaving(false));
         }}>
           <input aria-label="Project name" placeholder="project-name" value={name} onChange={(e) => setName(e.target.value)} required />
-          <select aria-label="Framework" value={framework} onChange={(e) => setFramework(e.target.value)}>
-            {["Next.js", "Vite", "Astro", "Nuxt", "Remix", "React"].map((f) => <option key={f}>{f}</option>)}
-          </select>
+          <Select
+            ariaLabel="Framework"
+            value={framework}
+            options={["Next.js", "Vite", "Astro", "Nuxt", "Remix", "React"].map((f) => ({ value: f, label: f }))}
+            onValueChange={setFramework}
+          />
           <input aria-label="HTTPS repository URL (optional)" type="url" placeholder="HTTPS repository URL (optional)" value={repoUrl} onChange={(e) => setRepoUrl(e.target.value)} />
           <button className="primary" type="submit" disabled={saving}>{saving ? "Saving…" : "Create"}</button>
         </form>
@@ -136,9 +143,12 @@ export function DeploymentsView() {
           <h2>Deployments</h2>
           <p>A request is stored as blocked unless a build runner accepts it. Nothing is marked ready from a timer.</p>
         </div>
-        <select aria-label="Status" value={status} onChange={(e) => setStatus(e.target.value)}>
-          {["All", ...Object.keys(badges)].map((s) => <option key={s}>{s}</option>)}
-        </select>
+        <Select
+          ariaLabel="Status"
+          value={status}
+          options={["All", ...Object.keys(badges)].map((s) => ({ value: s, label: s }))}
+          onValueChange={setStatus}
+        />
       </header>
       <article className="panel">
         <table className="table">
@@ -213,9 +223,12 @@ export function DomainsView() {
             aria-describedby={clientError ? "domain-host-error" : apexHint ? "domain-host-hint" : undefined}
             required
           />
-          <select aria-label="Project" value={project} onChange={(e) => setProject(e.target.value)}>
-            {state.projects.map((p) => <option key={p.id}>{p.name}</option>)}
-          </select>
+          <Select
+            ariaLabel="Project"
+            value={project}
+            options={state.projects.map((p) => ({ value: p.name, label: p.name }))}
+            onValueChange={setProject}
+          />
           <button className="primary" type="submit" disabled={!canSubmit}>{saving ? "Adding…" : "Add domain"}</button>
         </form>
       </header>
@@ -434,7 +447,12 @@ export function LogsView() {
     <>
       <header className="page-head">
         <div><h2>Logs</h2><p>Entries written by this server for your account.</p></div>
-        <select aria-label="Level" value={level} onChange={(e) => setLevel(e.target.value)}>{["All", "info", "warn", "error"].map((l) => <option key={l}>{l}</option>)}</select>
+        <Select
+          ariaLabel="Level"
+          value={level}
+          options={["All", "info", "warn", "error"].map((l) => ({ value: l, label: l }))}
+          onValueChange={setLevel}
+        />
       </header>
       <article className="panel">
         {rows.map((l) => (
@@ -467,6 +485,10 @@ export function SettingsView() {
         <label className="field">Display name<input value={name} onChange={(e) => setName(e.target.value)} required maxLength={80} /></label>
         <button className="primary" type="submit">Save name</button>
       </form>
+      <PasskeyPanel />
+      <TotpPanel />
+      <NotificationPreferences />
+
       <article className="panel">
         <div className="toggle">
           <div><b>Record page views</b><div className="sub">When on, opening a page writes a log line and a request sample.</div></div>
@@ -504,11 +526,12 @@ export function SettingsView() {
         <p className="sub">Tokens are read-only and expire. Sign in again if asked to confirm a credential change.</p>
         <div className="form-row">
           <input aria-label="Token name" placeholder="Name" value={tokenName} onChange={(e) => setTokenName(e.target.value)} required />
-          <select aria-label="Expiry" value={days} onChange={(e) => setDays(e.target.value)}>
-            <option value="7">7 days</option>
-            <option value="30">30 days</option>
-            <option value="90">90 days</option>
-          </select>
+          <Select
+            ariaLabel="Expiry"
+            value={days}
+            options={[{ value: "7", label: "7 days" }, { value: "30", label: "30 days" }, { value: "90", label: "90 days" }]}
+            onValueChange={setDays}
+          />
           <button className="primary" type="submit">Create</button>
         </div>
         {shown && <p className="banner">Shown once: <code>{shown}</code></p>}
@@ -593,6 +616,8 @@ export function SettingsView() {
         )}
       </form>
 
+      <PasskeyPanel />
+
       <article className="panel">
         <h3>Identity providers</h3>
         {state.identity.map((item) => (
@@ -622,9 +647,12 @@ export function TeamView() {
       <form className="form-row" onSubmit={(e) => { e.preventDefault(); run(() => call("team", { method: "POST", body: JSON.stringify({ name, email, role }) }), setToast, "Invite saved. No email was sent."); setName(""); setEmail(""); }}>
         <input aria-label="Name" placeholder="Name" value={name} onChange={(e) => setName(e.target.value)} required />
         <input aria-label="Email" type="email" placeholder="Email" value={email} onChange={(e) => setEmail(e.target.value)} required />
-        <select aria-label="Invite role" value={role} onChange={(e) => setRole(e.target.value)}>
-          {INVITE_ROLES.map((r) => <option key={r} value={r}>{r}</option>)}
-        </select>
+        <Select
+          ariaLabel="Invite role"
+          value={role}
+          options={INVITE_ROLES.map((r) => ({ value: r, label: r }))}
+          onValueChange={setRole}
+        />
         <button className="primary" type="submit">Save invite</button>
       </form>
       <article className="panel">
@@ -635,10 +663,13 @@ export function TeamView() {
             <div key={m.id} className="list-row">
               <div className="name">{m.name}</div>
               <div className="sub">{m.email} · {m.emailSent ? "account" : "invite stored, email not sent"}</div>
-              <select aria-label={`Role for ${m.email}`} value={m.role} disabled={isSelf}
-                onChange={(e) => run(() => call(`team/${m.id}`, { method: "PATCH", body: JSON.stringify({ role: e.target.value }) }, (s) => ({ team: s.team.map((x) => (x.id === m.id ? { ...x, role: e.target.value } : x)) })), setToast, "Role updated")}>
-                {options.map((r) => <option key={r} value={r}>{r}</option>)}
-              </select>
+              <Select
+                ariaLabel={`Role for ${m.email}`}
+                value={m.role}
+                disabled={isSelf}
+                options={options.map((r) => ({ value: r, label: r }))}
+                onValueChange={(next) => run(() => call(`team/${m.id}`, { method: "PATCH", body: JSON.stringify({ role: next }) }, (s) => ({ team: s.team.map((x) => (x.id === m.id ? { ...x, role: next } : x)) })), setToast, "Role updated")}
+              />
               <button className="ghost" type="button" disabled={isSelf}
                 onClick={() => run(() => call(`team/${m.id}`, { method: "DELETE" }, (s) => ({ team: s.team.filter((x) => x.id !== m.id) })), setToast, "Team member removed")}>Remove</button>
             </div>

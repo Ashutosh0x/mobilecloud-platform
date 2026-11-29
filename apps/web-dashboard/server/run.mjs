@@ -16,6 +16,7 @@ import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { resolveDatabasePath, resolveDistDir } from "./instance.mjs";
+import { normalizeNextEnv } from "./next-env.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const appRoot = join(here, "..");
@@ -81,6 +82,14 @@ const workerEnv = { ...realtimeEnv };
 launch("web", nextBin, [mode, "--hostname", process.env.MOBILECLOUD_WEB_HOST ?? "127.0.0.1", "--port", port], webEnv);
 launch("realtime", join(here, "realtime.mjs"), [], realtimeEnv);
 launch("worker", join(here, "worker.ts"), [], workerEnv, 0, ["--experimental-strip-types"]);
+
+// `next dev` rewrites `next-env.d.ts` for the instance it is serving, which
+// leaves a tracked file dirty while the server runs. It is put back the way
+// the repository holds it; the route types are in `tsconfig.json`'s include
+// list either way.
+const nextEnvTimer = setInterval(() => normalizeNextEnv(appRoot), 15_000);
+nextEnvTimer.unref();
+setTimeout(() => normalizeNextEnv(appRoot), 5_000).unref();
 
 console.log("");
 console.log(`  MobileCloud control plane`);

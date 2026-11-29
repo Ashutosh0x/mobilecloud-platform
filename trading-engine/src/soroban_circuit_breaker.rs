@@ -83,7 +83,7 @@ pub struct LoggingDispatcher;
 
 impl SorobanDispatcher for LoggingDispatcher {
     fn broadcast_emergency_halt(&self, asset: &str) {
-        tracing::error!("[SOROBAN DISPATCH] executing Stellar contract call: pause_trading(asset={asset})");
+        tracing::error!("[SOROBAN DISPATCH] not submitted: pause_trading(asset={asset}) was logged only");
     }
     fn emit_margin_warning(&self, asset: &str, ratio_bps: u32) {
         tracing::warn!("[SOROBAN WARNING] {asset} margin warning at {ratio_bps} bps");

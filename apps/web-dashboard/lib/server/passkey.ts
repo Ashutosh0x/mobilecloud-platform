@@ -714,3 +714,22 @@ export function deleteCredential(db: DatabaseSync, userId: string, credentialId:
   const result = db.prepare("DELETE FROM credentials WHERE id = ? AND user_id = ?").run(credentialId, userId);
   return Number(result.changes) > 0;
 }
+
+/**
+ * Renames one of the account's own passkeys.
+ *
+ * The display name is cosmetic metadata — it never participates in the
+ * WebAuthn ceremony — but it is still scoped to the owning user, so one
+ * account cannot rename another's credential by guessing ids.
+ */
+export function renameCredential(db: DatabaseSync, userId: string, credentialId: string, deviceName: string): boolean {
+  const clean = deviceName.trim().slice(0, 80);
+  if (!clean) return false;
+  const result = db.prepare("UPDATE credentials SET device_name = ? WHERE user_id = ? AND id = ?").run(clean, userId, credentialId);
+  return Number(result.changes) > 0;
+}
+
+/** Counts the passkeys bound to an account, for truthful status reporting. */
+export function countCredentials(db: DatabaseSync, userId: string): number {
+  return Number((db.prepare("SELECT COUNT(*) AS n FROM credentials WHERE user_id = ?").get(userId) as { n: number }).n);
+}

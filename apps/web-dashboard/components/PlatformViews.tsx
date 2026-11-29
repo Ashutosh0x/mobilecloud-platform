@@ -4,6 +4,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { formatBytes } from "@/lib/format";
 import { useCloud, type RangeKey } from "@/lib/store";
 import { Icon } from "./Icons";
+import { Select } from "./Select";
 import { SecurityScorePanel } from "./SecurityScore";
 import { ClientTime } from "./Time";
 
@@ -34,8 +35,8 @@ export function FirewallView() {
   const [editingId, setEditingId] = useState<string | null>(null);
   const active = state.firewall.rules.filter((rule) => rule.enabled).length;
   const protectionActive = state.firewall.rules.some((rule) => rule.enabled && rule.action !== "log");
-  const blocked = state.firewall.traffic?.denied ?? 0;
-  const rateLimited = state.firewall.traffic?.rateLimited ?? 0;
+  const blocked = state.firewall.traffic?.firewall.denied ?? 0;
+  const rateLimited = state.firewall.traffic?.firewall.rateLimited ?? 0;
   const recentEvents = state.firewall.events.slice(0, 5);
 
   function resetRule() {
@@ -163,15 +164,9 @@ export function FirewallView() {
               <div className="panel-head"><div><h3><Icon name={editingId ? "pencil" : "plus"} size={16} />{editingId ? "Edit rule" : "Create a rule"}</h3><p className="sub">Rules are evaluated in priority order; the first allow or deny match ends evaluation.</p></div><button className="ghost" type="button" onClick={resetRule}>Cancel</button></div>
               <div className="fw-form-grid">
                 <label>Rule name<input value={name} onChange={(e) => setName(e.target.value)} maxLength={80} required placeholder="Block suspicious path" /></label>
-                <label>Action<select value={action} onChange={(e) => setAction(e.target.value)}>
-                  <option value="allow">Allow and stop</option><option value="deny">Block</option><option value="log">Log and continue</option><option value="rate_limit">Rate limit</option>
-                </select></label>
-                <label>Match field<select value={matchKey} onChange={(e) => setMatchKey(e.target.value)}>
-                  <option value="path">Request path</option><option value="method">HTTP method</option><option value="ip">Client IP</option><option value="header">HTTP header</option><option value="ja4">JA4 header</option><option value="user_agent">User-Agent</option><option value="host">Host</option>
-                </select></label>
-                <label>Operator<select value={matchOp} onChange={(e) => setMatchOp(e.target.value)}>
-                  <option value="starts_with">Starts with</option><option value="equals">Equals</option><option value="contains">Contains</option><option value="cidr">CIDR range</option>
-                </select></label>
+                <label>Action<Select ariaLabel="Action" value={action} options={[{ value: "allow", label: "Allow and stop" }, { value: "deny", label: "Block" }, { value: "log", label: "Log and continue" }, { value: "rate_limit", label: "Rate limit" }] } onValueChange={ setAction } /></label>
+                <label>Match field<Select ariaLabel="Match field" value={matchKey} options={[{ value: "path", label: "Request path" }, { value: "method", label: "HTTP method" }, { value: "ip", label: "Client IP" }, { value: "header", label: "HTTP header" }, { value: "ja4", label: "JA4 header" }, { value: "user_agent", label: "User-Agent" }, { value: "host", label: "Host" }] } onValueChange={setMatchKey} /></label>
+                <label>Operator<Select ariaLabel="Operator" value={matchOp} options={[{ value: "starts_with", label: "Starts with" }, { value: "equals", label: "Equals" }, { value: "contains", label: "Contains" }, { value: "cidr", label: "CIDR range" }] } onValueChange={setMatchOp} /></label>
                 {matchKey === "header" && <label>Header name<input value={headerName} onChange={(e) => setHeaderName(e.target.value)} required placeholder="x-forwarded-host" /></label>}
                 <label className="fw-form-value">{matchKey === "ip" && matchOp === "cidr" ? "IPv4 or IPv6 CIDR" : "Match value"}
                   <input value={matchValue} onChange={(e) => setMatchValue(e.target.value)} required placeholder={matchKey === "ip" && matchOp === "cidr" ? "203.0.113.0/24" : "Enter value"} />
@@ -263,9 +258,7 @@ function AuditLog({ events }: { events: ReturnType<typeof useCloud>["state"]["fi
         <div><h3>Security audit log</h3><p className="sub">Persisted rule matches · newest first · {filtered.length} shown</p></div>
         <div className="fw-audit-tools">
           <input aria-label="Search audit events" type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search path, IP, rule…" />
-          <select aria-label="Filter audit events by action" value={actionFilter} onChange={(event) => setActionFilter(event.target.value)}>
-            <option value="all">All actions</option><option value="allow">Allow</option><option value="deny">Block</option><option value="log">Log</option><option value="rate_limit">Rate limit</option>
-          </select>
+          <Select ariaLabel="Filter audit events by action" value={actionFilter} fill options={[{ value: "all", label: "All actions" }, { value: "allow", label: "Allow" }, { value: "deny", label: "Block" }, { value: "log", label: "Log" }, { value: "rate_limit", label: "Rate limit" }] } onValueChange={setActionFilter} />
         </div>
       </div>
       <div className="fw-audit-list">
@@ -328,19 +321,29 @@ export function TrafficBoard() {
       {!traffic && error && <article className="panel"><p className="empty">Traffic analytics could not be loaded. Check the connection and try another time range.</p></article>}
       {traffic && (
         <>
+          <article className="panel fw-traffic-scope">
+            <p className="sub" role="note">
+              Scope: {traffic.scope.requestsScope} Observation window: {new Date(traffic.scope.windowStart).toLocaleString()} – {new Date(traffic.scope.windowEnd).toLocaleString()}.
+            </p>
+            <p className="sub">{traffic.scope.clientIpAttribution}</p>
+            <p className="sub">{traffic.scope.ja4Source}</p>
+          </article>
           <section className="fw-metrics fw-traffic-metrics" aria-label={`Traffic metrics for ${labels[range].toLowerCase()}`}>
-            <Metric label="All traffic" value={traffic.requests} detail={labels[range]} tone="blue" icon="globe" />
-            <Metric label="Allowed" value={traffic.allowed} detail="Stored responses below 400" tone="green" icon="check" />
-            <Metric label="Denied" value={traffic.denied} detail="Matched block rules" tone="red" icon="cross" />
-            <Metric label="Challenged" value={traffic.challenged} detail="Challenge is not implemented" tone="neutral" icon="warning" />
-            <Metric label="Logged" value={traffic.logged} detail="Matched log rules" tone="purple" icon="logs" />
-            <Metric label="Rate limited" value={traffic.rateLimited} detail="Stored HTTP 429 responses" tone="amber" icon="gauge" />
+            <Metric label="Control-plane requests" value={traffic.requests} detail={`API requests stored · ${labels[range].toLowerCase()}`} tone="blue" icon="globe" />
+            <Metric label="Allowed" value={traffic.firewall.allowed} detail="Allow rules matched (response continued)" tone="green" icon="check" />
+            <Metric label="Denied" value={traffic.firewall.denied} detail="Deny rules enforced (403)" tone="red" icon="cross" />
+            <Metric label="Challenged" value={traffic.firewall.challenged} detail="Proof-of-work challenges issued (401)" tone="neutral" icon="warning" />
+            <Metric label="Logged" value={traffic.firewall.logged} detail="Log-rule matches" tone="purple" icon="logs" />
+            <Metric label="Rate limited" value={traffic.firewall.rateLimited} detail="Rate-limit matches that returned 429" tone="amber" icon="gauge" />
           </section>
+          <p className="sub">
+            Firewall decisions come from recorded rule matches only — a stored HTTP 200 is never counted as an allow. {traffic.scope.firewallScope} {traffic.scope.rateLimitDefinition}
+          </p>
           <TrafficChart traffic={traffic} />
           <div className="fw-rank-grid">
-            <Rank title="Top IP addresses" rows={traffic.topIps} total={traffic.distributionTotals.ip} empty="No trusted client IPs were stored. Forwarded addresses are ignored unless trusted proxy mode is enabled." />
-            <Rank title="Top JA4 digests" rows={traffic.topJa4} total={traffic.distributionTotals.ja4} empty="No shaped JA4 header was observed." />
-            <Rank title="Top AS names" rows={[]} total={0} empty="ASN enrichment is not measured by this process." />
+            <Rank title="Top IP addresses" rows={traffic.topIps} total={traffic.distributionTotals.ip} empty="No client IP was attributed in this range. Forwarded headers are ignored unless trusted proxy mode is enabled." />
+            <Rank title="Top JA4 digests" rows={traffic.topJa4} total={traffic.distributionTotals.ja4} empty="No JA4 fingerprint was observed. Fingerprints are accepted only from the trusted ingress (see scope above)." />
+            <Rank title="Top AS names" rows={traffic.topAsns.map((row) => ({ value: row.name || (row.asn != null ? `AS${row.asn}` : "unknown"), count: row.count }))} total={traffic.topAsns.reduce((sum, row) => sum + row.count, 0)} empty="No IP in this range was enriched with an ASN. The local geoip.csv has no ASN coverage for the observed networks." />
             <Rank title="Top user agents" rows={traffic.topAgents} total={traffic.distributionTotals.user_agent} empty="No User-Agent values were stored." />
             <Rank title="Top request paths" rows={traffic.topPaths} total={traffic.distributionTotals.path} empty="No paths were stored in this range." />
             <Rank title="Crawler tokens" rows={traffic.crawlerTokens} total={traffic.distributionTotals.user_agent} empty="No known crawler token appeared in a stored User-Agent." />
@@ -352,12 +355,12 @@ export function TrafficBoard() {
   );
 }
 
-function TrafficChart({ traffic }: { traffic?: { buckets: { start: number; requests: number; allowed: number; denied: number; logged: number; rateLimited: number }[] } }) {
+function TrafficChart({ traffic }: { traffic?: { buckets: { start: number; requests: number; allowed: number; denied: number; logged: number; rateLimited: number; challenged: number }[] } }) {
   const stored = useCloud().state.firewall.traffic;
   const source = traffic ?? stored;
   const buckets = source?.buckets ?? [];
   const [hover, setHover] = useState<number | null>(null);
-  if (!buckets.length) return <article className="panel"><div className="panel-head"><h3><Icon name="chart" size={16} />Request volume</h3></div><p className="empty">No API calls have been stored in this time range.</p></article>;
+  if (!buckets.length) return <article className="panel"><div className="panel-head"><h3><Icon name="chart" size={16} />Request volume</h3></div><p className="empty">No request observations recorded for this period.</p></article>;
   const width = 760;
   const height = 228;
   const left = 42;
@@ -370,9 +373,10 @@ function TrafficChart({ traffic }: { traffic?: { buckets: { start: number; reque
   const lines = [
     { key: "allowed", label: "Allowed", color: "#20c878", value: (bucket: typeof buckets[number]) => bucket.allowed },
     { key: "denied", label: "Denied", color: "#ff5364", value: (bucket: typeof buckets[number]) => bucket.denied },
+    { key: "challenged", label: "Challenged", color: "#ff8a3d", value: (bucket: typeof buckets[number]) => bucket.challenged },
     { key: "logged", label: "Logged", color: "#a678ff", value: (bucket: typeof buckets[number]) => bucket.logged },
     { key: "rateLimited", label: "Rate limited", color: "#ffad42", value: (bucket: typeof buckets[number]) => bucket.rateLimited },
-    { key: "requests", label: "All traffic", color: "#1685ff", value: (bucket: typeof buckets[number]) => bucket.requests },
+    { key: "requests", label: "Control-plane requests", color: "#1685ff", value: (bucket: typeof buckets[number]) => bucket.requests },
   ];
   const line = (pick: (bucket: typeof buckets[number]) => number, color: string) => {
     const d = buckets.map((bucket, index) => `${index === 0 ? "M" : "L"}${left + index * step},${y(pick(bucket))}`).join(" ");
@@ -385,12 +389,13 @@ function TrafficChart({ traffic }: { traffic?: { buckets: { start: number; reque
   return (
     <article className="panel fw-traffic-chart">
       <div className="panel-head fw-chart-head">
-        <div><h3><Icon name="chart" size={16} />Request volume</h3><p className="sub">Time-bucketed requests by observed status and rule action</p></div>
+        <div><h3><Icon name="chart" size={16} />Request volume</h3><p className="sub">Time-bucketed observations: control-plane requests (blue) vs firewall rule decisions from firewall events</p></div>
         {active && <div className="fw-chart-tooltip" role="status" aria-live="polite">
           <b>{new Date(active.start).toLocaleString()}</b>
-          <span>{active.requests.toLocaleString()} total</span>
-          <span className="tooltip-allowed">{active.allowed.toLocaleString()} allowed</span>
+          <span>{active.requests.toLocaleString()} control-plane requests</span>
+          <span className="tooltip-allowed">{active.allowed.toLocaleString()} allowed by rule</span>
           <span className="tooltip-denied">{active.denied.toLocaleString()} denied</span>
+          <span>{active.challenged.toLocaleString()} challenged</span>
           <span className="tooltip-logged">{active.logged.toLocaleString()} logged</span>
           <span className="tooltip-rate">{active.rateLimited.toLocaleString()} rate limited</span>
         </div>}
@@ -404,7 +409,7 @@ function TrafficChart({ traffic }: { traffic?: { buckets: { start: number; reque
         {lines.map((series) => line(series.value, series.color))}
         {buckets.map((bucket, index) => (
           <rect key={bucket.start} x={Math.max(left, left + index * step - Math.max(step, 5) / 2)} y={top} width={Math.max(step, 5)} height={bottom - top} fill="transparent" onMouseEnter={() => setHover(index)} onFocus={() => setHover(index)}>
-            <title>{`${new Date(bucket.start).toLocaleString()} · ${bucket.requests} total · ${bucket.allowed} allowed · ${bucket.denied} denied · ${bucket.logged} logged · ${bucket.rateLimited} rate limited`}</title>
+            <title>{`${new Date(bucket.start).toLocaleString()} · ${bucket.requests} control-plane requests · ${bucket.allowed} allowed · ${bucket.denied} denied · ${bucket.challenged} challenged · ${bucket.logged} logged · ${bucket.rateLimited} rate limited`}</title>
           </rect>
         ))}
         {buckets.length > 1 && <><text x={left} y={height - 6} className="fw-chart-axis">{tick(buckets[0].start)}</text><text x={right} y={height - 6} textAnchor="end" className="fw-chart-axis">{tick(buckets[buckets.length - 1].start)}</text></>}
@@ -414,7 +419,7 @@ function TrafficChart({ traffic }: { traffic?: { buckets: { start: number; reque
   );
 }
 
-function Rank({ title, rows, total: totalCount, empty }: { title: string; rows: { value: string; count: number; country?: string }[]; total: number; empty: string }) {
+function Rank({ title, rows, total: totalCount, empty }: { title: string; rows: { value: string; count: number; country?: string | null }[]; total: number; empty: string }) {
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState<"count" | "value">("count");
   const [descending, setDescending] = useState(true);
@@ -532,10 +537,15 @@ export function BuildsView() {
           setPending(true);
           void run(() => call("builds", { method: "POST", body: JSON.stringify({ projectId, target: "web" }) }), setToast, "Build request recorded").finally(() => setPending(false));
         }}>
-          <select aria-label="Project" value={projectId} onChange={(e) => setSelectedProject(e.target.value)} disabled={!projects.length}>
-            {!projects.length && <option value="">No project with a repository</option>}
-            {projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
-          </select>
+          <Select
+            ariaLabel="Project"
+            value={projectId}
+            disabled={!projects.length}
+            fill
+            placeholder={projects.length ? "Project" : "No project with a repository"}
+            options={projects.map((project) => ({ value: project.id, label: project.name }))}
+            onValueChange={setSelectedProject}
+          />
           <button className="primary" type="submit" disabled={!projectId || pending}>{pending ? "Submitting…" : "Request web build"}</button>
         </form>
       </header>

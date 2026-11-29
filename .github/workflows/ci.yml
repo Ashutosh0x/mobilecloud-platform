@@ -10,38 +10,39 @@ on:
 jobs:
   rust:
     name: Rust kernel + contract tests
+    permissions:
+      contents: read
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # Swatinem/rust-cache@v2
+      # The whole workspace is tested, not a hand-picked list of crates.
+      #
+      # The list used to name six packages, which left `dns-authority`,
+      # `fleet-mesh` and `cli` — three of the eleven workspace members —
+      # without any CI coverage at all. A regression in the resolver, the
+      # fleet scheduler or the CLI could not fail a pull request.
+      #
       # Automated Test Harness Matrix (testing doc section 7):
       #   por-kernel:   100% unit pass, zero overflows across 10k cases
       #   por-verifier: 100% pass incl. the chaos suite (duplicate signer,
       #                 replay, sybil, forged signature)
-      - name: por-kernel tests (10,000 edge cases)
-        run: cargo test -p por-kernel --release
-      - name: por-verifier contract tests (chaos suite)
-        run: cargo test -p por-verifier --release
-      - name: core-engine tests
-        run: cargo test -p core-engine --release
-      - name: trading-engine tests
-        run: cargo test -p trading-engine --release
-      - name: Edge shield tests
-        run: cargo test -p mobilecloud-shield --release
-      - name: Edge tunnel tests
-        run: cargo test -p mobilecloud-tunnel --release
+      - name: Rust workspace tests
+        run: cargo test --workspace --release
       - name: Build Soroban WASM
         run: cargo build -p por-verifier --target wasm32-unknown-unknown --release
 
   web-cloudshell:
     name: Web CloudShell typecheck
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # actions/checkout@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # actions/setup-node@v4
         with:
           node-version: '22'
       - run: npm ci
@@ -52,9 +53,11 @@ jobs:
   web-dashboard:
     name: Next.js Web Console tests and build
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # actions/checkout@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # actions/setup-node@v4
         with:
           node-version: '22'
       - run: npm ci
@@ -68,13 +71,15 @@ jobs:
   android-debug:
     name: Android debug compile and lint
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # actions/checkout@v4
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # actions/setup-java@v4
         with:
           java-version: '17'
           distribution: temurin
-      - uses: android-actions/setup-android@v3
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # android-actions/setup-android@v3
         with:
           packages: 'platforms;android-35 build-tools;35.0.0 ndk;27.1.12297006 cmake;3.22.1'
       - name: Compile and lint debug
@@ -84,15 +89,17 @@ jobs:
   android:
     name: Android verified release APK
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     needs: [rust, android-debug, web-dashboard]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # actions/checkout@v4
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # actions/setup-java@v4
         with:
           java-version: '17'
           distribution: temurin
-      - uses: android-actions/setup-android@v3
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # android-actions/setup-android@v3
         with:
           packages: 'platforms;android-35 build-tools;35.0.0 ndk;27.1.12297006 cmake;3.22.1'
       - name: Build, sign and verify console APK
@@ -113,7 +120,7 @@ jobs:
           unset KEYSTORE_BASE64
           KEYSTORE_PATH="$keystore" bash scripts/build-and-sign-apk.sh
       - name: Upload verified release APK
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # actions/upload-artifact@v4
         with:
           name: mobilecloud-release-apk
           path: ${{ runner.temp }}/mobilecloud-release/mobilecloud-release-signed.apk
@@ -125,8 +132,8 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # actions/checkout@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # actions/setup-node@v4
         with:
           node-version: '24'
       - name: Feature status is generated, not hand-edited

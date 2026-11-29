@@ -255,8 +255,10 @@ export const nodeTransport: Transport = async (url, addresses, init, timeoutMs) 
       method: init.method ?? "GET",
       headers: Object.fromEntries(headers.entries()),
       timeout: timeoutMs,
-      // The connection is pinned: the name is never resolved again.
-      lookup: (_hostname, _options, callback) => callback(null, pinned.address, pinned.family === "ipv6" ? 6 : 4),
+      // The connection is pinned: the name is never resolved again. The
+      // callback hands back an array — the single-address form Node used to
+      // accept stopped working in Node 26 and would fail every request.
+      lookup: (_hostname, _options, callback) => callback(null, [{ address: pinned.address, family: pinned.family === "ipv6" ? 6 : 4 }]),
     }, (response) => {
       const chunks: Buffer[] = [];
       let total = 0;

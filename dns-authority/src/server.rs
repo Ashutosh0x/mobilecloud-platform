@@ -7,6 +7,7 @@
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
+use std::time::Instant;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
@@ -24,6 +25,62 @@ const MAX_UDP_REQUEST: usize = 4096;
 const UDP_RESPONSE_LIMIT: usize = 512;
 /// EDNS(0) UDP payload size we honour when the client asks for one.
 const EDNS_UDP_RESPONSE_LIMIT: usize = 1232;
+
+/// How many queries one client address may make per second.
+const RATE_LIMIT_PER_SECOND: u32 = 120;
+/// How many concurrent TCP connections the authority serves.
+const MAX_TCP_CONNECTIONS: usize = 128;
+/// How long a TCP connection may sit idle before it is closed.
+const TCP_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// A per-client-address rate limiter.
+///
+/// The authority is publicly reachable and answers without a credential, so
+/// the number of queries it will take from one address has to be bounded.
+/// The window is one second and the counter is dropped when the window
+/// passes, so the map cannot grow without bound either.
+#[derive(Debug, Default)]
+struct RateLimiter {
+    windows: std::sync::Mutex<std::collections::HashMap<Ipv4Addr, (Instant, u32)>>,
+}
+
+impl RateLimiter {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    /// Whether the client may make one more query.
+    fn allow(&self, client: Option<Ipv4Addr>) -> bool {
+        match client {
+            Some(address) => self.allow_address(address),
+            // A client the server cannot place (an IPv6 peer) shares the
+            // budget of the unknown bucket rather than getting an unlimited
+            // one.
+            None => self.allow_address(Ipv4Addr::UNSPECIFIED),
+        }
+    }
+
+    fn allow_address(&self, address: Ipv4Addr) -> bool {
+        let mut windows = self.windows.lock().expect("rate limiter mutex poisoned");
+        let now = Instant::now();
+        let entry = windows.entry(address).or_insert((now, 0));
+        if now.duration_since(entry.0) >= std::time::Duration::from_secs(1) {
+            *entry = (now, 0);
+        }
+        if entry.1 >= RATE_LIMIT_PER_SECOND {
+            return false;
+        }
+        entry.1 += 1;
+        true
+    }
+
+    /// Drops the windows that have expired, so the map stays bounded.
+    fn sweep(&self) {
+        let mut windows = self.windows.lock().expect("rate limiter mutex poisoned");
+        let now = Instant::now();
+        windows.retain(|_, (started, _)| now.duration_since(*started) < std::time::Duration::from_secs(10));
+    }
+}
 
 /// Turn one parsed query into the response message we will send.
 pub async fn answer<S: DnsStore + 'static>(
@@ -100,7 +157,10 @@ pub fn encode_limited(response: &Message, limit: usize) -> (Vec<u8>, bool) {
     let mut truncated = response.clone();
     truncated.answers.clear();
     truncated.authorities.clear();
-    truncated.additionals.clear();
+    // RFC 6891 §6.1.1: a responder that understands EDNS must include an OPT
+    // in its reply whenever the request carried one — including in the
+    // truncated reply, which is the one the client acts on.
+    truncated.additionals.retain(|rr| rr.rtype == wire::TYPE_OPT);
     truncated.header.flags |= 0x0200; // TC
     (truncated.encode().unwrap_or_default(), true)
 }
@@ -127,7 +187,9 @@ pub async fn serve_udp<S: DnsStore + 'static>(
     socket: UdpSocket,
 ) {
     let metrics = resolver.metrics().clone();
+    let limiter = RateLimiter::new();
     let mut buf = vec![0u8; MAX_UDP_REQUEST];
+    let mut swept = Instant::now();
     loop {
         let (len, peer) = match socket.recv_from(&mut buf).await {
             Ok(received) => received,
@@ -136,6 +198,16 @@ pub async fn serve_udp<S: DnsStore + 'static>(
                 continue;
             }
         };
+        // A client that exceeds its budget is dropped rather than answered:
+        // an unanswered query costs the client, a SERVFAIL costs the server.
+        if !limiter.allow(client_of(peer)) {
+            tracing::debug!(%peer, "dropping a query over the rate limit");
+            continue;
+        }
+        if swept.elapsed() >= std::time::Duration::from_secs(10) {
+            limiter.sweep();
+            swept = Instant::now();
+        }
         let query = match Message::parse(&buf[..len]) {
             Ok(query) => query,
             Err(error) => {
@@ -157,10 +229,18 @@ pub async fn serve_udp<S: DnsStore + 'static>(
 }
 
 /// Accept TCP connections and serve them concurrently.
+///
+/// The number of concurrent connections is bounded: the listener needs no
+/// credential, so an unbounded number of held-open connections is a resource
+/// lever with nothing behind it.
 pub async fn serve_tcp<S: DnsStore + 'static>(
     resolver: Arc<AuthoritativeResolver<S>>,
     listener: TcpListener,
 ) {
+    let slots = Arc::new(tokio::sync::Semaphore::new(MAX_TCP_CONNECTIONS));
+    // One limiter for every connection, so the budget is per client address
+    // and not per connection.
+    let limiter = Arc::new(RateLimiter::new());
     loop {
         let (stream, peer) = match listener.accept().await {
             Ok(accepted) => accepted,
@@ -169,9 +249,15 @@ pub async fn serve_tcp<S: DnsStore + 'static>(
                 continue;
             }
         };
+        let Ok(permit) = slots.clone().try_acquire_owned() else {
+            tracing::warn!(%peer, "refusing a tcp connection: the connection ceiling is reached");
+            continue;
+        };
         let resolver = resolver.clone();
+        let limiter = limiter.clone();
         tokio::spawn(async move {
-            if let Err(error) = handle_tcp(resolver, stream, peer).await {
+            let _permit = permit;
+            if let Err(error) = handle_tcp(resolver, stream, peer, limiter).await {
                 tracing::debug!(%error, %peer, "tcp session closed");
             }
         });
@@ -182,22 +268,41 @@ async fn handle_tcp<S: DnsStore + 'static>(
     resolver: Arc<AuthoritativeResolver<S>>,
     mut stream: TcpStream,
     peer: SocketAddr,
+    limiter: Arc<RateLimiter>,
 ) -> std::io::Result<()> {
     let metrics = resolver.metrics().clone();
     let client = client_of(peer);
     loop {
         let mut length = [0u8; 2];
-        match stream.read_exact(&mut length).await {
-            Ok(_) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(()),
-            Err(error) => return Err(error),
+        // A connection that stops talking is closed: it costs a task and a
+        // socket for as long as the client holds it.
+        match tokio::time::timeout(TCP_IDLE_TIMEOUT, stream.read_exact(&mut length)).await {
+            Ok(Ok(_)) => {}
+            Ok(Err(error)) if error.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(()),
+            Ok(Err(error)) => return Err(error),
+            Err(_) => {
+                tracing::debug!(%peer, "closing an idle tcp connection");
+                return Ok(());
+            }
         }
         let length = u16::from_be_bytes(length) as usize;
         if length == 0 {
             return Ok(());
         }
         let mut frame = vec![0u8; length];
-        stream.read_exact(&mut frame).await?;
+        match tokio::time::timeout(TCP_IDLE_TIMEOUT, stream.read_exact(&mut frame)).await {
+            Ok(Ok(_)) => {}
+            Ok(Err(error)) => return Err(error),
+            Err(_) => {
+                tracing::debug!(%peer, "closing an idle tcp connection");
+                return Ok(());
+            }
+        }
+        if !limiter.allow(client) {
+            // Over the budget: the connection is dropped rather than answered.
+            tracing::debug!(%peer, "dropping a tcp query over the rate limit");
+            return Ok(());
+        }
         let query = match Message::parse(&frame) {
             Ok(query) => query,
             Err(error) => {
@@ -343,8 +448,51 @@ mod tests {
     }
 
     #[test]
-    fn truncates_only_when_over_the_limit() {
+    fn a_truncated_edns_reply_keeps_its_opt_record() {
+        // RFC 6891 §6.1.1: a responder that understands EDNS must include an
+        // OPT whenever the request carried one — including in the truncated
+        // reply, which is the one the client acts on.
         let mut response = Message::new(1);
+        response.header.set_response();
+        response.questions.push(Question::new("furlpay.com", TYPE_A));
+        response.additionals.push(ResourceRecord {
+            name: String::new(),
+            rtype: wire::TYPE_OPT,
+            class: 4096,
+            ttl: 0,
+            rdata: RData::Raw(Vec::new()),
+        });
+        for octet in 1..=40u8 {
+            response.answers.push(ResourceRecord::new(
+                &format!("n{octet}.furlpay.com"),
+                300,
+                RData::A(format!("203.0.113.{octet}").parse().unwrap()),
+            ));
+        }
+
+        let (bytes, truncated) = encode_limited(&response, 512);
+        assert!(truncated);
+        let parsed = Message::parse(&bytes).unwrap();
+        assert!(parsed.header.truncated());
+        assert!(parsed.answers.is_empty());
+        assert_eq!(parsed.additionals.len(), 1, "the OPT must survive the truncation");
+        assert_eq!(parsed.additionals[0].rtype, wire::TYPE_OPT);
+    }
+
+    #[test]
+    fn a_client_over_the_rate_limit_is_refused() {
+        let limiter = RateLimiter::new();
+        let client: std::net::Ipv4Addr = "203.0.113.7".parse().unwrap();
+        for _ in 0..RATE_LIMIT_PER_SECOND {
+            assert!(limiter.allow(Some(client)), "the budget allows its first requests");
+        }
+        assert!(!limiter.allow(Some(client)), "the budget is exhausted");
+        // Another client is unaffected: the budget is per address.
+        assert!(limiter.allow(Some("203.0.113.8".parse().unwrap())));
+    }
+
+    #[tokio::test]
+    async fn truncates_only_when_over_the_limit() {        let mut response = Message::new(1);
         response.header.set_response();
         response.questions.push(Question::new("furlpay.com", TYPE_A));
         for octet in 1..=40u8 {

@@ -20,10 +20,30 @@ pub async fn install(
 ) -> anyhow::Result<()> {
     if !preset.install_args.is_empty() {
         let mut args = preset.install_args.to_vec();
+        // `--frozen-lockfile` makes the install fail when the lockfile is
+        // missing or out of date against `package.json`. A repository that
+        // carries no lockfile cannot be installed with it at all, so the flag
+        // is dropped for those and the install resolves normally.
+        if args.iter().any(|arg| *arg == "--frozen-lockfile") && !has_lockfile(cwd) {
+            args.retain(|arg| *arg != "--frozen-lockfile");
+        }
         args.extend(["--ignore-scripts", "--backend=copyfile"]);
         run_bun(state, project, cwd, &args).await?;
     }
     Ok(())
+}
+
+/// Whether the source tree carries a lockfile an install can resolve from.
+fn has_lockfile(cwd: &Path) -> bool {
+    [
+        "bun.lock",
+        "bun.lockb",
+        "package-lock.json",
+        "yarn.lock",
+        "pnpm-lock.yaml",
+    ]
+    .iter()
+    .any(|name| cwd.join(name).is_file())
 }
 
 pub async fn build(

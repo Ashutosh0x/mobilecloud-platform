@@ -8,6 +8,16 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --ignore-scripts
 
+# The production dependency tree, on its own.
+#
+# The builder needs the development dependencies to compile; the runtime does
+# not. Copying the builder's whole `node_modules` shipped the compiler, the
+# test runner and the linter into the published image.
+FROM node:24-bookworm-slim AS prod-deps
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev --ignore-scripts
+
 FROM node:24-bookworm-slim AS builder
 WORKDIR /app
 ENV NEXT_TELEMETRY_DISABLED=1

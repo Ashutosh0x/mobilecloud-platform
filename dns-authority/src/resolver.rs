@@ -134,13 +134,20 @@ impl<S: DnsStore + 'static> AuthoritativeResolver<S> {
                     }
                 }
             } else {
-                for record in &records {
-                    match self.answer_for(record, client, zone.geo_routing_enabled) {
-                        Ok(Some(answer)) => answers.push(answer),
-                        Ok(None) => {}
-                        Err(_) => return ResolutionOutcome::servfail(),
-                    }
-                }
+                // RFC 8482 §4.1.1: an `ANY` question is answered *minimally* —
+                // the SOA, so the resolver can cache the negative answer, and
+                // no record data.
+                //
+                // A full answer is an amplification primitive: a short
+                // question for a name with many record types returns a large
+                // response, and the authority is publicly reachable. The
+                // records are still reachable one type at a time.
+                return ResolutionOutcome {
+                    rcode: RCODE_NOERROR,
+                    answers: Vec::new(),
+                    authorities: vec![soa],
+                    zone: Some(zone.domain.clone()),
+                };
             }
 
             if answers.is_empty() {
@@ -226,13 +233,43 @@ impl<S: DnsStore + 'static> AuthoritativeResolver<S> {
             RData::Soa {
                 mname: format!("ns1.{}", zone.domain),
                 rname: format!("hostmaster.{}", zone.domain),
-                serial: crate::now_unix().max(1) as u32,
+                serial: zone_serial(zone, &records),
                 refresh: 3600,
                 retry: 600,
                 expire: 604_800,
                 minimum: 300,
             },
         )
+    }
+}
+
+/// A serial that changes only when the zone changes.
+///
+/// A serial is a zone *version*. A serial derived from the clock would change
+/// on every query, which defeats every downstream cache that keys on it —
+/// negative caching stops working — and makes zone transfer meaningless,
+/// because the zone's serial is not stable.
+fn zone_serial(zone: &Zone, records: &[crate::record::Record]) -> u32 {
+    // FNV-1a: no dependency, and the serial only has to be stable and
+    // change when the zone does.
+    let mut hash: u32 = 0x811c_9dc5;
+    let mut fold = |bytes: &[u8]| {
+        for byte in bytes {
+            hash ^= u32::from(*byte);
+            hash = hash.wrapping_mul(0x0100_0193);
+        }
+    };
+    fold(zone.domain.as_bytes());
+    for record in records {
+        fold(record.fqdn().as_bytes());
+        fold(record.record_type.as_str().as_bytes());
+        fold(record.value.as_bytes());
+    }
+    // Zero is reserved in some implementations; keep the serial non-zero.
+    if hash == 0 {
+        1
+    } else {
+        hash
     }
 }
 
@@ -255,20 +292,64 @@ impl Question {
 }
 
 /// Convenience: does a CAA record set forbid issuance by `ca_domain`?
+///
+/// RFC 8659 §4.2:
+///
+/// * a CAA set with **no** `issue` property does not restrict issuance — a
+///   set that carries only `issuewild` or `iodef` leaves issuance alone;
+/// * an `issue` value of `example.com` authorises `example.com` **and any
+///   subdomain of it**, so a CA whose identity is `host.example.com` is
+///   allowed by a set that lists `example.com`;
+/// * the value may carry parameters after a semicolon
+///   (`letsencrypt.org; account=1234`) and may be written as a URL.
 pub fn caa_allows(records: &[crate::record::Record], ca_domain: &str) -> bool {
     let caa: Vec<&crate::record::Record> =
         records.iter().filter(|record| record.rtype() == TYPE_CAA).collect();
     if caa.is_empty() {
         return true;
     }
-    caa.iter().any(|record| match record.to_rdata() {
-        Ok(RData::Caa { tag, value, .. })
-            if tag.eq_ignore_ascii_case("issue") && !value.is_empty() =>
-        {
-            value.eq_ignore_ascii_case(ca_domain)
+    let issues: Vec<&crate::record::Record> = caa
+        .iter()
+        .copied()
+        .filter(|record| {
+            matches!(
+                record.to_rdata(),
+                Ok(RData::Caa { tag, .. }) if tag.eq_ignore_ascii_case("issue")
+            )
+        })
+        .collect();
+    if issues.is_empty() {
+        // No `issue` property: CAA does not restrict issuance.
+        return true;
+    }
+    issues.iter().any(|record| match record.to_rdata() {
+        Ok(RData::Caa { value, .. }) if !value.trim().is_empty() => {
+            issuer_allows(&value, ca_domain)
         }
         _ => false,
     })
+}
+
+/// Whether a CAA `issue` value authorises the given CA domain.
+///
+/// The value is a domain, optionally written as a URL and optionally carrying
+/// parameters after a semicolon. A domain value covers the domain itself and
+/// its subdomains.
+fn issuer_allows(issuer: &str, ca_domain: &str) -> bool {
+    let value = issuer.split(';').next().unwrap_or("").trim();
+    let host = if let Some(rest) = value.strip_prefix("https://") {
+        rest.split('/').next().unwrap_or("")
+    } else if let Some(rest) = value.strip_prefix("http://") {
+        rest.split('/').next().unwrap_or("")
+    } else {
+        value
+    };
+    let host = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    let ca = ca_domain.trim().trim_end_matches('.').to_ascii_lowercase();
+    if host.is_empty() || ca.is_empty() {
+        return false;
+    }
+    host == ca || ca.ends_with(&format!(".{host}"))
 }
 
 #[cfg(test)]
@@ -379,6 +460,123 @@ mod tests {
         assert!(caa_allows(std::slice::from_ref(&allow), "letsencrypt.org"));
         assert!(!caa_allows(&[allow], "evil-ca.example"));
         assert!(caa_allows(&[], "anything"), "no CAA means issuance is unrestricted");
+    }
+
+    #[test]
+    fn caa_allows_a_subdomain_of_the_listed_issuer() {
+        // RFC 8659 §4.2: an `issue` value of "example.com" authorises
+        // example.com and any subdomain of it.
+        let allow = Record::new(
+            "furlpay.com",
+            "@",
+            RecordType::Caa,
+            "0 issue \"example.com\"",
+            300,
+            None,
+            false,
+        )
+        .unwrap();
+        assert!(caa_allows(std::slice::from_ref(&allow), "example.com"));
+        assert!(caa_allows(std::slice::from_ref(&allow), "host.example.com"));
+        assert!(!caa_allows(std::slice::from_ref(&allow), "notexample.com"));
+    }
+
+    #[test]
+    fn caa_ignores_parameters_and_accepts_a_url() {
+        let with_parameters = Record::new(
+            "furlpay.com",
+            "@",
+            RecordType::Caa,
+            "0 issue \"letsencrypt.org; account=1234\"",
+            300,
+            None,
+            false,
+        )
+        .unwrap();
+        assert!(caa_allows(std::slice::from_ref(&with_parameters), "letsencrypt.org"));
+
+        let as_url = Record::new(
+            "furlpay.com",
+            "@",
+            RecordType::Caa,
+            "0 issue \"https://letsencrypt.org\"",
+            300,
+            None,
+            false,
+        )
+        .unwrap();
+        assert!(caa_allows(std::slice::from_ref(&as_url), "letsencrypt.org"));
+    }
+
+    #[test]
+    fn a_caa_set_without_an_issue_property_does_not_restrict_issuance() {
+        // RFC 8659 §4.2: only the `issue` property restricts issuance. A set
+        // that carries only `issuewild` leaves issuance alone — refusing it
+        // would block every certificate for the zone.
+        let issuewild = Record::new(
+            "furlpay.com",
+            "@",
+            RecordType::Caa,
+            "0 issuewild \";\"",
+            300,
+            None,
+            false,
+        )
+        .unwrap();
+        assert!(caa_allows(&[issuewild], "any-ca.example"));
+
+        let iodef = Record::new(
+            "furlpay.com",
+            "@",
+            RecordType::Caa,
+            "0 iodef \"mailto:security@example.com\"",
+            300,
+            None,
+            false,
+        )
+        .unwrap();
+        assert!(caa_allows(&[iodef], "any-ca.example"));
+    }
+
+    #[tokio::test]
+    async fn an_any_question_is_answered_minimally() {
+        // RFC 8482 §4.1.1: the answer carries the SOA and no record data.
+        let resolver = resolver_with_furlpay().await;
+        let outcome = resolver.resolve(&Question::new("furlpay.com", TYPE_ANY), None).await;
+        assert_eq!(outcome.rcode, RCODE_NOERROR);
+        assert!(outcome.answers.is_empty(), "ANY must not return the record data");
+        assert_eq!(outcome.authorities.len(), 1, "the SOA must still be present");
+    }
+
+    #[tokio::test]
+    async fn the_synthesised_serial_is_stable_between_changes() {
+        let store = Arc::new(MemoryStore::new());
+        store.create_zone(Zone::new("stable.com", "owner")).await.unwrap();
+        store
+            .put_record(
+                Record::new("stable.com", "@", RecordType::A, "203.0.113.10", 300, None, false)
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let resolver = AuthoritativeResolver::new(
+            store.clone(),
+            Arc::new(GeoRouter::default()),
+            Arc::new(Metrics::new()),
+        );
+
+        // A negative answer carries the SOA, which is where the serial lives.
+        let first = resolver.resolve(&Question::new("stable.com", TYPE_AAAA), None).await;
+        let second = resolver.resolve(&Question::new("stable.com", TYPE_AAAA), None).await;
+        assert_eq!(first.authorities.len(), 1);
+        assert_eq!(second.authorities.len(), 1);
+        let serial = |outcome: &ResolutionOutcome| match &outcome.authorities[0].rdata {
+            RData::Soa { serial, .. } => *serial,
+            other => panic!("expected an SOA, got {other:?}"),
+        };
+        // A serial that changed per query would defeat every cache that keys
+        // on it and would make zone transfer meaningless.
+        assert_eq!(serial(&first), serial(&second));
     }
 
     #[tokio::test]

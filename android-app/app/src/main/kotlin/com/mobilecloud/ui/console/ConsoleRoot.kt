@@ -46,6 +46,7 @@ import com.mobilecloud.auth.LoginApprovalRequest
 import com.mobilecloud.console.ConsoleOrigin
 import com.mobilecloud.console.ConsoleStatus
 import com.mobilecloud.console.ConsoleStore
+import com.mobilecloud.console.TwoFactorRequired
 import com.mobilecloud.ui.auth.LoginApprovalScreen
 import com.mobilecloud.ui.theme.Aurora
 import kotlinx.coroutines.CancellationException
@@ -124,6 +125,12 @@ fun ConsoleLogin(store: ConsoleStore) {
     var error by remember { mutableStateOf<String?>(null) }
     var pending by remember { mutableStateOf(false) }
     var confirmation by remember { mutableStateOf<ConsoleOrigin?>(null) }
+    // Two-factor: the password verified and the server is waiting for the
+    // second factor (pendingId) before it will issue a session.
+    var twoFactorOrigin by remember { mutableStateOf<ConsoleOrigin?>(null) }
+    var twoFactorPendingId by remember { mutableStateOf<String?>(null) }
+    var twoFactorCode by remember { mutableStateOf("") }
+    var twoFactorIsRecovery by remember { mutableStateOf(false) }
 
     fun submit(origin: ConsoleOrigin) {
         if (pending) return
@@ -135,10 +142,39 @@ fun ConsoleLogin(store: ConsoleStore) {
             try {
                 store.login(origin, submittedEmail, submittedPassword)
                 password = ""
+            } catch (pendingTwoFactor: TwoFactorRequired) {
+                password = ""
+                twoFactorOrigin = origin
+                twoFactorPendingId = pendingTwoFactor.pendingId
+                twoFactorCode = ""
+                twoFactorIsRecovery = false
+                error = null
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
                 error = ConsoleStore.safeError(failure, "Sign-in could not be verified. Check the server and try again.")
+            } finally {
+                pending = false
+            }
+        }
+    }
+
+    fun submitTwoFactor() {
+        val origin = twoFactorOrigin ?: return
+        val pendingId = twoFactorPendingId ?: return
+        if (pending) return
+        pending = true
+        error = null
+        scope.launch {
+            try {
+                store.loginTwoFactor(origin, pendingId, twoFactorCode.trim(), twoFactorIsRecovery)
+                twoFactorOrigin = null
+                twoFactorPendingId = null
+                twoFactorCode = ""
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                error = ConsoleStore.safeError(failure, "The verification code was not accepted.")
             } finally {
                 pending = false
             }
@@ -185,23 +221,45 @@ fun ConsoleLogin(store: ConsoleStore) {
                 .border(1.dp, Aurora.Border, RoundedCornerShape(14.dp))
                 .padding(18.dp),
         ) {
-            Text(
-                "Sign in with an account provisioned by your MobileCloud operator.",
-                color = Aurora.TextMid, fontSize = 12.sp,
-            )
-            Spacer(Modifier.height(14.dp))
-            CField("Console HTTPS address", url, { url = it }, placeholder = "https://console.example.com", mono = true)
-            Spacer(Modifier.height(10.dp))
-            CField("Email", email, { email = it }, placeholder = "you@example.com")
-            Spacer(Modifier.height(10.dp))
-            CField("Password", password, { password = it }, placeholder = "••••••••", password = !showPassword)
-            Spacer(Modifier.height(4.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            if (twoFactorPendingId != null) {
                 Text(
-                    if (showPassword) "Hide password" else "Show password",
-                    color = Aurora.TextMid, fontSize = 11.sp,
-                    modifier = Modifier.clickable { showPassword = !showPassword }.padding(4.dp),
+                    "Two-factor authentication is active. Enter a code from your authenticator app, or a recovery code.",
+                    color = Aurora.TextMid, fontSize = 12.sp,
                 )
+                Spacer(Modifier.height(14.dp))
+                CField(
+                    if (twoFactorIsRecovery) "Recovery code" else "Verification code",
+                    twoFactorCode,
+                    { twoFactorCode = it },
+                    placeholder = if (twoFactorIsRecovery) "ABCDE-FGHIJ" else "123456",
+                )
+                Spacer(Modifier.height(4.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    Text(
+                        if (twoFactorIsRecovery) "Use an authenticator code" else "Use a recovery code",
+                        color = Aurora.TextMid, fontSize = 11.sp,
+                        modifier = Modifier.clickable { twoFactorIsRecovery = !twoFactorIsRecovery; twoFactorCode = "" }.padding(4.dp),
+                    )
+                }
+            } else {
+                Text(
+                    "Sign in with an account provisioned by your MobileCloud operator.",
+                    color = Aurora.TextMid, fontSize = 12.sp,
+                )
+                Spacer(Modifier.height(14.dp))
+                CField("Console HTTPS address", url, { url = it }, placeholder = "https://console.example.com", mono = true)
+                Spacer(Modifier.height(10.dp))
+                CField("Email", email, { email = it }, placeholder = "you@example.com")
+                Spacer(Modifier.height(10.dp))
+                CField("Password", password, { password = it }, placeholder = "\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022", password = !showPassword)
+                Spacer(Modifier.height(4.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    Text(
+                        if (showPassword) "Hide password" else "Show password",
+                        color = Aurora.TextMid, fontSize = 11.sp,
+                        modifier = Modifier.clickable { showPassword = !showPassword }.padding(4.dp),
+                    )
+                }
             }
 
             (error ?: store.error)?.let {
@@ -211,11 +269,15 @@ fun ConsoleLogin(store: ConsoleStore) {
 
             Spacer(Modifier.height(14.dp))
             CButton(
-                text = if (pending) "Signing in…" else "Sign in",
+                text = if (pending) "Signing in\u2026" else if (twoFactorPendingId != null) "Verify and sign in" else "Sign in",
                 onClick = {
-                    val origin = ConsoleOrigin.parse(url)
-                    error = if (origin == null) ConsoleStore.NO_PLANE else null
-                    confirmation = origin
+                    if (twoFactorPendingId != null) {
+                        submitTwoFactor()
+                    } else {
+                        val origin = ConsoleOrigin.parse(url)
+                        error = if (origin == null) ConsoleStore.NO_PLANE else null
+                        confirmation = origin
+                    }
                 },
                 loading = pending,
                 enabled = !pending,

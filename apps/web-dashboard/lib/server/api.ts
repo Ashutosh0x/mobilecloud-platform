@@ -1,14 +1,20 @@
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { mkdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { DatabaseSync, SQLInputValue } from "node:sqlite";
+import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { CSRF_COOKIE, CSRF_HEADER } from "../csrf.ts";
 import type { DnsSignal, Domain, DomainLastError, DomainPropagation, HealthSignal, RangeKey, SslSignal, User, VerificationMethod } from "../types.ts";
 import { deriveStatus } from "../domain-status.ts";
 import { BUILDER_DISABLED, builderConfig, dispatchDeploy, dispatchRollback, probeBuilder } from "./builder.ts";
 import { ROLES, hasPermission, normalizeRole, roleFor, viewerMayMutate } from "./rbac.ts";
-import { dataRoot, isRetiredPassword, newId, openDb, tokenHash, verifyPassword } from "./db.ts";
+import { dataRoot, hashPassword, isRetiredPassword, newId, openDb, passwordProblem, tokenHash, verifyPassword } from "./db.ts";
+import { RequestError } from "./errors.ts";
+import { throttle } from "./throttle.ts";
+import { emailTransport, smtpConfigured } from "./email.ts";
+import { passwordResetEmail, verificationEmail } from "./email-templates.ts";
+import { OTP_PURPOSE, OTP_RESEND_COOLDOWN_MS, OTP_TTL_MS, OtpError, issueOtp, verifyOtp, type OtpPurpose } from "./otp.ts";
 import { ecosystemRoute } from "./ecosystem.ts";
+import { dnshubRoute, HubError as DnsHubError } from "./dnshub.ts";
 import { collectChainHealth } from "./chain-monitor.ts";
 import { collectAnalytics, collectHost, collectMetrics } from "./metrics.ts";
 import { collectSubsystems } from "./health.ts";
@@ -22,7 +28,7 @@ import {
   type OriginPolicy,
 } from "./origins.ts";
 import { capabilities, clientIp, collectObservability, inspectRequest, isValidIpCidr, listBuilds, listDrives, listFirewallEvents, listRules, listWorkflows, observedJa4, summarizeVitals, trafficSummary } from "./platform.ts";
-import { approveDevice, clearProtection, createToken, gateCookie, identityProviders, listNotifications, listSessions, listTokens, listWebhooks, notify, pollDevice, protectionStatus, readGate, setProtection, startDevice, unlockProtection, userFromBearer } from "./identity.ts";
+import { approveDevice, clearProtection, createToken, gateCookie, identityProviders, listNotifications, listSessions, listTokens, listWebhooks, notificationPreferences, notify, pollDevice, protectionStatus, readGate, setProtection, startDevice, unreadNotificationCount, unlockProtection, userFromBearer } from "./identity.ts";
 import { assessLoginRisk, geoFor, listAuthEvents, logAuthEvent } from "./audit.ts";
 import { listBuilds as listAccountBuilds, readBuild, readBuildEvents, startBuild } from "./builds.ts";
 import {
@@ -52,7 +58,7 @@ import { decodeJwtPayload, deliverBackchannelLogout, discovery, ensureSigningKey
 import { consentFor, hasConsentFor, listConsents, recordConsent, revokeConsent } from "./consent.ts";
 import { buildMetadata as buildSamlMetadata, buildResponse as buildSamlResponse, createServiceProvider, deleteServiceProvider, findServiceProvider, listServiceProviders, parseAuthnRequest, samlConfig } from "./saml.ts";
 import { authenticateScim, createGroup, createScimToken, createUser, deleteGroup, deleteUser, getGroup, getUser, listGroups, listScimTokens, listUsers, patchGroup, patchUser, replaceUser, revokeScimToken, ScimError, serviceProviderConfig } from "./scim.ts";
-import { beginAuthentication, beginRegistration, deleteCredential, finishAuthentication, finishRegistration, listCredentials, PasskeyError, verifyAssertion } from "./passkey.ts";
+import { beginAuthentication, beginRegistration, countCredentials, deleteCredential, finishAuthentication, finishRegistration, listCredentials, PasskeyError, renameCredential, verifyAssertion } from "./passkey.ts";
 import { createStepUp, StepUpError, verifyStepUp } from "./stepup.ts";
 import { approveQrLogin, consumeQrLogin, createQrLogin, denyQrLogin, QrLoginError, qrLoginStatus, scanQrLogin } from "./qrlogin.ts";
 import { createSession, listAccountSessions, type ClientType } from "./sessions.ts";
@@ -73,6 +79,7 @@ import {
 import { approveFromBrowser, approvePairing, closePairing, createPairing, expireStale, listDevices, markAwaitingApproval, publicPairing, readPairing, renameDevice, revokeDevice, scanPairing, scanProofMatches, secretMatches } from "./pairing.ts";
 import { encodePairingTicket, renderPairingQr } from "./qr.ts";
 import { renderLoginQr } from "./qr.ts";
+import { beginEnrollment, confirmEnrollment, createPendingLogin, disableTwoFactor, generateRecoveryCodes, totpRequired, totpStatus, TwoFactorError, verifyPendingLogin } from "./twofactor.ts";
 import { checkCname, checkTxtToken, detectDnsProvider } from "./dns.ts";
 import { validateHostname } from "./domain-validation.ts";
 
@@ -95,13 +102,7 @@ type Authentication =
     }
   | { user: User; via: "cookie"; hash: string; csrf: string; deviceId: string | null; createdAt: number | null };
 
-class RequestError extends Error {
-  status: number;
-  constructor(status: number, message: string) {
-    super(message);
-    this.status = status;
-  }
-}
+export { RequestError };
 
 function json(body: unknown, status = 200, headers?: Headers) {
   const h = headers ?? new Headers();
@@ -425,8 +426,9 @@ function log(ownerId: string, level: "info" | "warn" | "error", source: string, 
 }
 
 function record(ownerId: string | null, path: string, status: number, started: number, req: Request, requestId: string) {
+  const attribution = clientIp(req);
   openDb().prepare(
-    "INSERT INTO requests (id, owner_id, path, status, duration_ms, at, user_agent, host, ja4, ip, method, request_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    "INSERT INTO requests (id, owner_id, path, status, duration_ms, at, user_agent, host, ja4, ip, ip_source, method, request_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
   ).run(
     newId(),
     ownerId,
@@ -437,37 +439,107 @@ function record(ownerId: string | null, path: string, status: number, started: n
     req.headers.get("user-agent")?.slice(0, 180) ?? null,
     req.headers.get("host"),
     observedJa4(req),
-    clientIp(req),
+    attribution.address,
+    // null unless the address came from the trusted ingress: analytics can
+    // then distinguish a trusted observation from an unattributed one.
+    attribution.source,
     req.method.slice(0, 16),
     requestId,
   );
-}
-
-// The route has no trusted peer address. Do not accept forwarded headers as
-// a rate-limit identity; apply an operation-wide budget and a target budget.
-function throttle(operation: string, target?: string, targetLimit = 12) {
-  const now = Date.now();
-  const db = openDb();
-  const consume = db.prepare(`
-    INSERT INTO auth_throttle (key, n, reset_at) VALUES (?, 1, ?)
-    ON CONFLICT(key) DO UPDATE SET
-      n = CASE WHEN auth_throttle.reset_at <= ? THEN 1 ELSE auth_throttle.n + 1 END,
-      reset_at = CASE WHEN auth_throttle.reset_at <= ? THEN excluded.reset_at ELSE auth_throttle.reset_at END
-    RETURNING n
-  `);
-  function allow(key: string, allowance: number) {
-    const row = consume.get(key, now + 60_000, now, now) as { n: number } | undefined;
-    return Number(row?.n ?? allowance + 1) <= allowance;
-  }
-  if (!allow(operation, 240) || (target && !allow(`${operation}:${target}`, targetLimit))) {
-    throw new RequestError(429, "Too many attempts");
-  }
 }
 
 function safeSlug(input: string, label: string) {
   const name = input.trim().toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-|-$/g, "");
   if (!name || name.length > 48) throw new RequestError(400, `${label} must be 1-48 letters, numbers, or hyphens`);
   return name;
+}
+
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+$/;
+
+/** Validates a submitted address; every auth endpoint shares this exact rule. */
+function requireEmail(value: unknown): string {
+  const email = str(value).toLowerCase();
+  if (email.length > 254 || !EMAIL_PATTERN.test(email)) throw new RequestError(400, "Enter a valid email address");
+  return email;
+}
+
+const OTP_TTL_MINUTES = Math.round(OTP_TTL_MS / 60_000);
+
+/**
+ * Generates an OTP, emails it, and reports the timing the client may show.
+ *
+ * Fail-closed on configuration: without a transport the request is refused
+ * with an explicit error before any account state changes, so the console
+ * never reports a code that did not leave the building. A delivery failure
+ * after generation invalidates the issued code and surfaces as a 502 whose
+ * detail stays in the log — never the code, never the message body.
+ */
+async function sendOtpEmail(
+  db: DatabaseSync,
+  input: { email: string; purpose: OtpPurpose; userId: string | null },
+): Promise<{ expiresInMs: number; resendAfterMs: number }> {
+  const transport = emailTransport();
+  if (!transport) {
+    throw new RequestError(
+      503,
+      "Email delivery is not configured on this server, so a verification code cannot be sent. An operator must set MOBILECLOUD_SMTP_URL.",
+    );
+  }
+  const { code } = issueOtp(db, { email: input.email, purpose: input.purpose, userId: input.userId });
+  const branded = input.purpose === OTP_PURPOSE.verifyEmail
+    ? verificationEmail(code, OTP_TTL_MINUTES)
+    : passwordResetEmail(code, OTP_TTL_MINUTES);
+  try {
+    await transport.send({ to: input.email, subject: branded.subject, text: branded.text, html: branded.html });
+  } catch (error) {
+    // Burn the unusable code and record the failure without its content.
+    db.prepare(
+      "UPDATE email_otps SET consumed_at = ? WHERE email = ? AND purpose = ? AND consumed_at IS NULL",
+    ).run(Date.now(), input.email, input.purpose);
+    console.warn(JSON.stringify({
+      at: new Date().toISOString(),
+      level: "warn",
+      service: "identity",
+      category: "email_delivery_failed",
+      purpose: input.purpose,
+      reason: error instanceof Error ? error.message : "unknown",
+    }));
+    throw new RequestError(502, "The verification email could not be sent. Try again in a moment.");
+  }
+  logAuthEvent(db, {
+    userId: input.userId,
+    eventType: "auth.email.verification_sent",
+    clientType: "web",
+    credentialType: "otp",
+    outcome: "success",
+    metadata: { purpose: input.purpose },
+  });
+  return { expiresInMs: OTP_TTL_MS, resendAfterMs: OTP_RESEND_COOLDOWN_MS };
+}
+
+/** Resolves the active account for an address, or throws the non-committal auth error. */
+function requireActiveUser(db: DatabaseSync, email: string): { id: string; email_verified: number } {
+  const row = db.prepare("SELECT id, email_verified, active FROM users WHERE email = ?").get(email) as
+    | { id: string; email_verified: number; active: number }
+    | undefined;
+  // The same message an invalid code produces: the response must not say
+  // whether the address exists.
+  if (!row || row.active !== 1) throw new RequestError(400, "This code is not valid. Request a new one.");
+  return { id: row.id, email_verified: row.email_verified };
+}
+
+/** Maps the typed OTP failures onto the audit trail, then rethrows. */
+function auditOtpFailure(db: DatabaseSync, email: string, purpose: OtpPurpose, error: unknown, userId: string | null = null): void {
+  if (!(error instanceof OtpError)) return;
+  logAuthEvent(db, {
+    userId,
+    eventType: "auth.email.verification_failed",
+    clientType: "web",
+    credentialType: "otp",
+    outcome: "failure",
+    failureReason: error.kind,
+    metadata: { purpose, email_domain: email.split("@")[1] ?? "" },
+  });
 }
 
 /** Event types a new webhook receives until the owner narrows them. */
@@ -689,10 +761,17 @@ export async function handle(req: Request, parts: string[]): Promise<Response> {
     status = result.status;
     return new Response(result.response.body, { status: result.status, headers: result.response.headers });
   } catch (error) {
-    const known = error instanceof RequestError || error instanceof FunctionError;
-    status = known ? (error as RequestError).status : 500;
+    // Known error shapes carry their own status; a `{ status }`-stamped Error
+    // (the ecosystem validation pattern) is honored the same way.
+    const stamped = error instanceof Error && typeof (error as { status?: unknown }).status === "number";
+    const known = error instanceof RequestError || error instanceof FunctionError || error instanceof OtpError || error instanceof TwoFactorError || error instanceof DnsHubError || stamped;
+    status = known ? ((error as { status: number }).status) : 500;
     if (status === 500) console.warn("Unexpected control-plane request failure");
-    return json({ error: known ? (error as Error).message : "Request failed" }, status);
+    const message = known ? (error as Error).message : "Request failed";
+    const code = error instanceof RequestError ? error.code : null;
+    const retryAfterMs = error instanceof OtpError ? error.retryAfterMs : null;
+    const headers = retryAfterMs ? new Headers({ "retry-after-ms": String(retryAfterMs) }) : undefined;
+    return json(code ? { error: message, code } : { error: message }, status, headers);
   } finally {
     if (owner && path !== "events" && path !== "health") {
       try { record(owner, `/${path}`.slice(0, 180), status, started, req, requestId); }
@@ -714,7 +793,9 @@ async function route(req: Request, parts: string[], requestId: string): Promise<
         status: "ok",
         environment: process.env.NODE_ENV ?? "development",
         time: new Date().toISOString(),
-        signupEnabled: false,
+        // Registration is open exactly when its verification email can
+        // actually be delivered; without SMTP the endpoint refuses honestly.
+        signupEnabled: smtpConfigured(),
         realtime: {
           transport: "websocket",
           path: "/api/realtime",
@@ -762,8 +843,8 @@ async function route(req: Request, parts: string[], requestId: string): Promise<
       throw new RequestError(400, "A valid email and password are required");
     }
     throttle("login", email);
-    const row = db.prepare("SELECT id, password_hash, locked_until, active FROM users WHERE email = ?").get(email) as
-      { id: string; password_hash: string; locked_until: number | null; active: number } | undefined;
+    const row = db.prepare("SELECT id, password_hash, locked_until, active, email_verified FROM users WHERE email = ?").get(email) as
+      { id: string; password_hash: string; locked_until: number | null; active: number; email_verified: number } | undefined;
     // Run the same costly verifier for missing and reset-required accounts.
     const stored = row?.password_hash.includes(":") ? row.password_hash : `${"0".repeat(32)}:${"0".repeat(64)}`;
     if (!verifyPassword(password, stored) || !row || isRetiredPassword(password) || row.active !== 1) {
@@ -807,6 +888,27 @@ async function route(req: Request, parts: string[], requestId: string): Promise<
       });
       throw new RequestError(403, "This sign-in was blocked because it did not look like your usual sign-in.");
     }
+    // A self-registered account that never confirmed its address cannot sign
+    // in. The code the registration flow sent is still live; the console
+    // sends the user to the verification screen where it can also be resent.
+    if (row.email_verified !== 1) {
+      logAuthEvent(db, {
+        userId: row.id,
+        eventType: "auth.login.failed",
+        clientType: "web",
+        credentialType: "password",
+        ipAddress: requestIp(req),
+        userAgent: req.headers.get("user-agent")?.slice(0, 180) ?? null,
+        geo: geoFor(requestIp(req)),
+        outcome: "failure",
+        failureReason: "email_unverified",
+      });
+      throw new RequestError(
+        403,
+        "Your email address is not verified yet. Enter the verification code we emailed you, or request a new one.",
+        "email_unverified",
+      );
+    }
     db.prepare("UPDATE users SET failed_attempts = 0, locked_until = NULL WHERE id = ?").run(row.id);
     log(row.id, "info", "auth", "signed in");
     logAuthEvent(db, {
@@ -824,7 +926,231 @@ async function route(req: Request, parts: string[], requestId: string): Promise<
     if (risk.action === "allow_with_notification") {
       notify(db, row.id, "auth.suspicious", "New sign-in", "A sign-in happened from a place you have not used before.");
     }
+    // The password is the first factor. When a TOTP authenticator is active,
+    // the session only exists after the second factor: the response carries a
+    // short-lived pending token and NO cookies.
+    if (totpRequired(db, row.id)) {
+      const pending = createPendingLogin(db, row.id);
+      return {
+        response: json({ twoFactor: true, pendingId: pending.pendingId, expiresAt: pending.expiresAt }),
+        status: 200,
+        owner: null,
+      };
+    }
     return issueSession(db, row.id, req);
+  }
+
+  // ---- Self-service registration and account recovery --------------------
+  // These six routes share the same shape: validate the input, throttle by
+  // operation and address, fail closed when email delivery is missing, and
+  // answer with exactly as much information as the flow needs. The OTPs
+  // themselves are generated, hashed and checked in lib/server/otp.ts and
+  // delivered by lib/server/email.ts.
+
+  if (key === "POST auth/register") {
+    const input = await body(req, 4096);
+    const name = str(input.name);
+    const email = requireEmail(input.email);
+    const password = typeof input.password === "string" ? input.password : "";
+    const confirm = typeof input.confirm === "string" ? input.confirm : "";
+    if (!name || name.length > 80) throw new RequestError(400, "Enter your full name (up to 80 characters)");
+    if (password !== confirm) throw new RequestError(400, "Passwords do not match");
+    const problem = passwordProblem(password);
+    if (problem) throw new RequestError(400, problem);
+    throttle("register", email, 5);
+    // Refuse before any state changes: an account without the ability to
+    // receive its verification code would be a dead end.
+    if (!emailTransport()) {
+      throw new RequestError(
+        503,
+        "Email delivery is not configured on this server, so accounts cannot be registered. An operator must set MOBILECLOUD_SMTP_URL.",
+      );
+    }
+    const existing = db.prepare("SELECT id FROM users WHERE email = ?").get(email);
+    if (existing) {
+      throw new RequestError(409, "An account with this email already exists. Sign in instead, or reset your password.");
+    }
+    // The first account on an instance is its owner, matching the bootstrap
+    // convention; everyone after that joins on the community plan.
+    const role = db.prepare("SELECT 1 FROM users LIMIT 1").get() ? "community" : "owner";
+    const userId = newId();
+    db.prepare(
+      "INSERT INTO users (id, email, name, password_hash, role, plan, active, email_verified, created_at) VALUES (?, ?, ?, ?, ?, 'community', 1, 0, ?)",
+    ).run(userId, email, name, hashPassword(password), role, Date.now());
+    try {
+      await sendOtpEmail(db, { email, purpose: OTP_PURPOSE.verifyEmail, userId });
+    } catch (error) {
+      // The account cannot be verified, so it must not linger half-made.
+      db.prepare("DELETE FROM users WHERE id = ? AND email_verified = 0").run(userId);
+      throw error;
+    }
+    logAuthEvent(db, {
+      userId,
+      eventType: "auth.register",
+      clientType: "web",
+      credentialType: "password",
+      outcome: "success",
+    });
+    log(userId, "info", "auth", "registered an account");
+    return {
+      response: json({
+        user: { email, name },
+        verification: { sent: true, expires_in_ms: OTP_TTL_MS, resend_after_ms: OTP_RESEND_COOLDOWN_MS },
+      }),
+      status: 201,
+      owner: userId,
+    };
+  }
+
+  if (key === "POST auth/verify-email") {
+    const input = await body(req, 4096);
+    const email = requireEmail(input.email);
+    const code = str(input.code);
+    throttle("verify-email", email);
+    const user = requireActiveUser(db, email);
+    let verified: { userId: string | null };
+    try {
+      verified = verifyOtp(db, { email, purpose: OTP_PURPOSE.verifyEmail, code, consume: true });
+    } catch (error) {
+      auditOtpFailure(db, email, OTP_PURPOSE.verifyEmail, error, user.id);
+      throw error;
+    }
+    if (verified.userId && verified.userId !== user.id) {
+      throw new RequestError(400, "This code is not valid. Request a new one.");
+    }
+    db.prepare("UPDATE users SET email_verified = 1 WHERE id = ?").run(user.id);
+    logAuthEvent(db, {
+      userId: user.id,
+      eventType: "auth.email.verified",
+      clientType: "web",
+      credentialType: "otp",
+      outcome: "success",
+      metadata: { purpose: OTP_PURPOSE.verifyEmail },
+    });
+    log(user.id, "info", "auth", "verified their email address");
+    return { response: json({ verified: true }), status: 200, owner: user.id };
+  }
+
+  if (key === "POST auth/resend-verification") {
+    const input = await body(req, 4096);
+    const email = requireEmail(input.email);
+    throttle("resend-verification", email);
+    const row = db.prepare("SELECT id, active, email_verified FROM users WHERE email = ?").get(email) as
+      | { id: string; active: number; email_verified: number }
+      | undefined;
+    let timing = { expiresInMs: OTP_TTL_MS, resendAfterMs: OTP_RESEND_COOLDOWN_MS };
+    // Only an unverified, active account gets a new mail. Every other shape —
+    // unknown address, verified account, deactivated account — gets the same
+    // success envelope without a send, so this endpoint cannot be used to
+    // discover accounts or to pester a mailbox.
+    if (row && row.active === 1 && row.email_verified === 0) {
+      try {
+        timing = await sendOtpEmail(db, { email, purpose: OTP_PURPOSE.verifyEmail, userId: row.id });
+      } catch (error) {
+        if (error instanceof OtpError && error.kind === "cooldown") {
+          // The previous code is still live and still valid; say nothing new.
+          return { response: json({ sent: true, ...timing }), status: 200, owner: null };
+        }
+        throw error;
+      }
+    }
+    return { response: json({ sent: true, ...timing }), status: 200, owner: row?.id ?? null };
+  }
+
+  if (key === "POST auth/forgot-password") {
+    const input = await body(req, 4096);
+    const email = requireEmail(input.email);
+    throttle("forgot-password", email);
+    const row = db.prepare("SELECT id, active FROM users WHERE email = ?").get(email) as
+      | { id: string; active: number }
+      | undefined;
+    // Anti-enumeration: the answer is the same whether or not the address is
+    // registered. The mail only leaves for a live account, and a cooldown on
+    // a real address stays silent rather than timing the response differently.
+    let timing = { expiresInMs: OTP_TTL_MS };
+    if (row && row.active === 1) {
+      try {
+        const sent = await sendOtpEmail(db, { email, purpose: OTP_PURPOSE.resetPassword, userId: row.id });
+        // Only the fields the unknown-address answer carries: the envelope
+        // must be byte-for-byte indistinguishable.
+        timing = { expiresInMs: sent.expiresInMs };
+        logAuthEvent(db, {
+          userId: row.id,
+          eventType: "auth.password.reset_requested",
+          clientType: "web",
+          credentialType: "otp",
+          outcome: "success",
+        });
+      } catch (error) {
+        if (!(error instanceof OtpError && error.kind === "cooldown")) throw error;
+      }
+    }
+    return { response: json({ sent: true, ...timing }), status: 200, owner: row?.id ?? null };
+  }
+
+  if (key === "POST auth/verify-reset-otp") {
+    const input = await body(req, 4096);
+    const email = requireEmail(input.email);
+    const code = str(input.code);
+    throttle("verify-reset-otp", email);
+    const user = requireActiveUser(db, email);
+    let verified: { userId: string | null };
+    try {
+      // A pre-check, not a spend: the code stays live so the reset request
+      // can consume it, while wrong entries still burn attempts.
+      verified = verifyOtp(db, { email, purpose: OTP_PURPOSE.resetPassword, code, consume: false });
+    } catch (error) {
+      auditOtpFailure(db, email, OTP_PURPOSE.resetPassword, error, user.id);
+      throw error;
+    }
+    if (verified.userId && verified.userId !== user.id) {
+      throw new RequestError(400, "This code is not valid. Request a new one.");
+    }
+    return { response: json({ valid: true }), status: 200, owner: user.id };
+  }
+
+  if (key === "POST auth/reset-password") {
+    const input = await body(req, 4096);
+    const email = requireEmail(input.email);
+    const code = str(input.code);
+    const password = typeof input.password === "string" ? input.password : "";
+    const confirm = typeof input.confirm === "string" ? input.confirm : "";
+    if (password !== confirm) throw new RequestError(400, "Passwords do not match");
+    const problem = passwordProblem(password);
+    if (problem) throw new RequestError(400, problem);
+    throttle("reset-password", email);
+    const user = requireActiveUser(db, email);
+    try {
+      const verified = verifyOtp(db, { email, purpose: OTP_PURPOSE.resetPassword, code, consume: true });
+      if (verified.userId && verified.userId !== user.id) {
+        throw new RequestError(400, "This code is not valid. Request a new one.");
+      }
+    } catch (error) {
+      auditOtpFailure(db, email, OTP_PURPOSE.resetPassword, error, user.id);
+      throw error;
+    }
+    // One transaction: the new hash, the verified mark (a proven mailbox is a
+    // verified one) and the eviction of every live credential the old
+    // password protected. A session or refresh token that survived the reset
+    // would be a hole in the reset.
+    tx(db, () => {
+      db.prepare(
+        "UPDATE users SET password_hash = ?, email_verified = 1, failed_attempts = 0, locked_until = NULL WHERE id = ?",
+      ).run(hashPassword(password), user.id);
+      db.prepare("DELETE FROM sessions WHERE user_id = ?").run(user.id);
+      db.prepare("UPDATE refresh_tokens SET revoked = 1 WHERE user_id = ? AND revoked = 0").run(user.id);
+      publish(db, user.id, "account.updated", user.id, { reason: "password_reset" });
+    });
+    logAuthEvent(db, {
+      userId: user.id,
+      eventType: "auth.password.reset",
+      clientType: "web",
+      credentialType: "otp",
+      outcome: "success",
+    });
+    notify(db, user.id, "auth.password_reset", "Password changed", "Your MobileCloud password was just reset. Every signed-in session was signed out.");
+    log(user.id, "info", "auth", "reset their password");
+    return { response: json({ reset: true }), status: 200, owner: user.id };
   }
 
   if (key === "POST auth/device/code") {
@@ -1109,6 +1435,7 @@ async function route(req: Request, parts: string[], requestId: string): Promise<
       geo: geoFor(requestIp(req)),
       outcome: "success",
     });
+    notify(db, registered.userId, "auth.passkey.registered", "Passkey registered", `${deviceName} can now sign in without a password.`, { resourceId: registered.credentialId, actionUrl: "/security" });
     return { response: json({ user, credential_id: registered.credentialId, device_id: deviceId }, 200, headers), status: 200, owner: registered.userId };
   }
 
@@ -1363,6 +1690,7 @@ async function route(req: Request, parts: string[], requestId: string): Promise<
       return true;
     });
     if (!removed) throw new RequestError(404, "Passkey not found");
+    notify(db, auth.user.id, "auth.passkey.removed", "Passkey removed", "A passkey was revoked and can no longer sign in.", { resourceId: parts[2], actionUrl: "/security" });
     logAuthEvent(db, {
       userId: auth.user.id,
       eventType: "auth.credential.deleted",
@@ -1374,6 +1702,156 @@ async function route(req: Request, parts: string[], requestId: string): Promise<
       metadata: { credentialId: parts[2] },
     });
     return { response: json({ ok: true }), status: 200, owner: auth.user.id };
+  }
+
+  if (method === "PATCH" && parts[0] === "auth" && parts[1] === "passkeys" && parts[2]) {
+    const auth = authenticate(req, db);
+    if (!auth) throw new RequestError(401, "Sign in required");
+    requireCsrf(req, auth);
+    const input = await body(req, 1024);
+    const deviceName = str(input.deviceName);
+    if (!deviceName) throw new RequestError(400, "A display name is required");
+    // Renaming is cosmetic metadata, but it is still scoped to the owner: a
+    // credential id from another account simply does not exist here.
+    if (!renameCredential(db, auth.user.id, parts[2], deviceName)) {
+      throw new RequestError(404, "Passkey not found");
+    }
+    logAuthEvent(db, {
+      userId: auth.user.id,
+      eventType: "auth.credential.renamed",
+      clientType: "web",
+      credentialType: "passkey",
+      ipAddress: requestIp(req),
+      userAgent: req.headers.get("user-agent")?.slice(0, 180) ?? null,
+      outcome: "success",
+      metadata: { credentialId: parts[2] },
+    });
+    notify(db, auth.user.id, "auth.passkey.renamed", "Passkey renamed", `A passkey is now called "${deviceName}".`, { resourceId: parts[2], actionUrl: "/security" });
+    return { response: json({ ok: true, deviceName }), status: 200, owner: auth.user.id };
+  }
+
+  // ---- Two-factor authentication (RFC 6238 TOTP) --------------------------
+  // Enrollment always begins behind a password confirmation; 2FA activates
+  // only after the first authenticator code verifies; recovery codes are
+  // shown exactly once.
+
+  if (key === "GET auth/totp/status") {
+    const auth = authenticate(req, db);
+    if (!auth) throw new RequestError(401, "Sign in required");
+    return { response: json(totpStatus(db, auth.user.id)), status: 200, owner: auth.user.id };
+  }
+
+  if (key === "POST auth/totp/enroll") {
+    const auth = authenticate(req, db);
+    if (!auth) throw new RequestError(401, "Sign in required");
+    requireCsrf(req, auth);
+    const input = await body(req, 2048);
+    const user = db.prepare("SELECT email, password_hash FROM users WHERE id = ?").get(auth.user.id) as { email: string; password_hash: string } | undefined;
+    if (!user || !user.password_hash.includes(":") || !verifyPassword(str(input.password), user.password_hash)) {
+      throw new RequestError(403, "Confirm your password to set up an authenticator.");
+    }
+    const enrollment = beginEnrollment(db, auth.user.id, user.email, str(input.label) || null);
+    const qrDataUrl = await renderLoginQr(enrollment.uri);
+    return {
+      response: json({ uri: enrollment.uri, secret: enrollment.secret, displaySecret: enrollment.displaySecret, qrDataUrl }),
+      status: 200,
+      owner: auth.user.id,
+    };
+  }
+
+  if (key === "POST auth/totp/confirm") {
+    const auth = authenticate(req, db);
+    if (!auth) throw new RequestError(401, "Sign in required");
+    requireCsrf(req, auth);
+    const input = await body(req, 2048);
+    const result = confirmEnrollment(db, auth.user.id, str(input.code));
+    if ("error" in result) throw new RequestError(400, result.error);
+    logAuthEvent(db, {
+      userId: auth.user.id,
+      eventType: "auth.credential.created",
+      clientType: "web",
+      credentialType: "totp",
+      ipAddress: requestIp(req),
+      outcome: "success",
+    });
+    notify(db, auth.user.id, "auth.twofactor.enabled", "Two-factor authentication enabled", "Password sign-ins now ask for a code from your authenticator. Save your recovery codes.", { actionUrl: "/settings" });
+    log(auth.user.id, "info", "auth", "enabled two-factor authentication");
+    return { response: json({ enabled: true, recoveryCodes: result.recoveryCodes }), status: 200, owner: auth.user.id };
+  }
+
+  if (key === "POST auth/totp/verify") {
+    const input = await body(req, 2048);
+    const pendingId = str(input.pendingId);
+    if (!pendingId) throw new RequestError(400, "The sign-in request is missing its verification state.");
+    throttle("totp-verify", pendingId.slice(0, 16), 12);
+    let pending;
+    try {
+      pending = verifyPendingLogin(db, pendingId, { code: str(input.code), recoveryCode: str(input.recoveryCode) });
+    } catch (error) {
+      if (error instanceof TwoFactorError) throw new RequestError(error.status, error.message);
+      throw error;
+    }
+    if (pending.usedRecoveryCode) {
+      notify(db, pending.userId, "auth.twofactor.recovery_used", "Recovery code used", "A recovery code was used to sign in. If this was not you, change your password and review your sessions.", { actionUrl: "/settings" });
+    }
+    logAuthEvent(db, {
+      userId: pending.userId,
+      eventType: "auth.login.password",
+      clientType: "web",
+      credentialType: "password+totp",
+      ipAddress: requestIp(req),
+      userAgent: req.headers.get("user-agent")?.slice(0, 180) ?? null,
+      geo: geoFor(requestIp(req)),
+      outcome: "success",
+    });
+    return issueSession(db, pending.userId, req);
+  }
+
+  if (key === "POST auth/totp/disable") {
+    const auth = authenticate(req, db);
+    if (!auth) throw new RequestError(401, "Sign in required");
+    requireCsrf(req, auth);
+    const input = await body(req, 2048);
+    const user = db.prepare("SELECT password_hash FROM users WHERE id = ?").get(auth.user.id) as { password_hash: string } | undefined;
+    if (!user || !user.password_hash.includes(":") || !verifyPassword(str(input.password), user.password_hash)) {
+      throw new RequestError(403, "Confirm your password to disable two-factor authentication.");
+    }
+    if (!totpRequired(db, auth.user.id)) throw new RequestError(400, "Two-factor authentication is not enabled.");
+    disableTwoFactor(db, auth.user.id);
+    logAuthEvent(db, {
+      userId: auth.user.id,
+      eventType: "auth.credential.deleted",
+      clientType: "web",
+      credentialType: "totp",
+      ipAddress: requestIp(req),
+      outcome: "success",
+    });
+    notify(db, auth.user.id, "auth.twofactor.disabled", "Two-factor authentication disabled", "Password-only sign-in is active again. All recovery codes were removed.", { actionUrl: "/settings" });
+    log(auth.user.id, "info", "auth", "disabled two-factor authentication");
+    return { response: json({ ok: true, enabled: false }), status: 200, owner: auth.user.id };
+  }
+
+  if (key === "POST auth/totp/recovery/regenerate") {
+    const auth = authenticate(req, db);
+    if (!auth) throw new RequestError(401, "Sign in required");
+    requireCsrf(req, auth);
+    const input = await body(req, 2048);
+    const user = db.prepare("SELECT password_hash FROM users WHERE id = ?").get(auth.user.id) as { password_hash: string } | undefined;
+    if (!user || !user.password_hash.includes(":") || !verifyPassword(str(input.password), user.password_hash)) {
+      throw new RequestError(403, "Confirm your password to regenerate recovery codes.");
+    }
+    if (!totpRequired(db, auth.user.id)) throw new RequestError(400, "Two-factor authentication is not enabled.");
+    const recoveryCodes = generateRecoveryCodes(db, auth.user.id);
+    notify(db, auth.user.id, "auth.twofactor.recovery_regenerated", "Recovery codes regenerated", "A fresh set of recovery codes was issued. All previous codes are invalid.", { actionUrl: "/settings" });
+    logAuthEvent(db, {
+      userId: auth.user.id,
+      eventType: "auth.credential.created",
+      clientType: "web",
+      credentialType: "recovery-codes",
+      ipAddress: requestIp(req),
+      outcome: "success",
+    });
+    return { response: json({ recoveryCodes }), status: 200, owner: auth.user.id };
   }
 
   if (method === "POST" && parts[0] === "auth" && parts[1] === "step-up" && parts[2] === "begin") {
@@ -2048,6 +2526,9 @@ async function route(req: Request, parts: string[], requestId: string): Promise<
   const owner = user.id;
   const operatorMetrics = user.role === "owner" && auth.via === "cookie" && auth.deviceId === null;
   requireCsrf(req, auth);
+  if (key === "GET trading/executions") {
+    return { response: json(readStellarExecutions()), status: 200, owner };
+  }
   if (method !== "GET" && method !== "HEAD" && !bearerMayWrite(auth, method, parts)) {
     throw new RequestError(403, "This credential may only read the account. Sign in to make changes.");
   }
@@ -2128,7 +2609,10 @@ async function route(req: Request, parts: string[], requestId: string): Promise<
   const blocked = inspectRequest(db, owner, req, parts.join("/"), requestId);
   if (blocked) {
     notify(db, owner, "firewall.denied", "Request blocked", blocked.error);
-    return { response: json({ error: blocked.error }, blocked.status), status: blocked.status, owner };
+    // The challenge body (nonce, difficulty, algorithm) travels with the 401:
+    // without it a client can never solve the proof of work.
+    const payload = { error: blocked.error, ...(blocked.body ?? {}) };
+    return { response: json(payload, blocked.status), status: blocked.status, owner };
   }
 
   // OAuth client management (the discovery document names /oauth/clients).
@@ -2344,7 +2828,7 @@ async function route(req: Request, parts: string[], requestId: string): Promise<
       webhookDeliveries: listDeliveries(db, owner, 25),
       por: porState(db, owner),
       protection: protectionStatus(db, owner, readGate(req)),
-      identity: identityProviders(),
+      identity: identityProviders(db, owner),
     }));
     return { response: json(result), status: 200, owner };
   }
@@ -2991,6 +3475,7 @@ async function route(req: Request, parts: string[], requestId: string): Promise<
     const issued = tx(db, () => {
       const credential = createToken(db, owner, name, days);
       publish(db, owner, "configuration.updated", credential.id, { resource: "token", id: credential.id, name: name.slice(0, 60) });
+      notify(db, owner, "auth.token.created", "Access token created", `"${name.slice(0, 60)}" can read the API until it expires.`, { resourceId: credential.id, actionUrl: "/settings" });
       return { token: credential.token, expiresAt: credential.expiresAt };
     });
     return { response: json(issued), status: 201, owner };
@@ -3005,6 +3490,7 @@ async function route(req: Request, parts: string[], requestId: string): Promise<
       db.prepare("DELETE FROM access_tokens WHERE owner_id = ? AND id = ?").run(owner, parts[1]);
       publish(db, owner, "configuration.updated", parts[1], { resource: "token", id: parts[1], name: existing.name, deleted: true });
     });
+    notify(db, owner, "auth.token.revoked", "Access token revoked", `"${existing.name.slice(0, 60)}" can no longer read the API.`, { resourceId: parts[1], actionUrl: "/settings" });
     return { response: json({ ok: true }), status: 200, owner };
   }
 
@@ -3184,9 +3670,66 @@ async function route(req: Request, parts: string[], requestId: string): Promise<
     return { response: json({ ok: true }), status: 200, owner };
   }
 
+  if (method === "GET" && parts[0] === "notifications" && parts[1] === "unread-count") {
+    return { response: json({ unread: unreadNotificationCount(db, owner) }), status: 200, owner };
+  }
+
+  if (method === "PATCH" && parts[0] === "notifications" && parts[1] === "read-all") {
+    const result = tx(db, () => {
+      const updated = db.prepare(
+        "UPDATE notifications SET read = 1, read_at = ? WHERE owner_id = ? AND read = 0",
+      ).run(Date.now(), owner);
+      if (Number(updated.changes)) publish(db, owner, "notification.read_all", owner, { updated: Number(updated.changes) });
+      return Number(updated.changes);
+    });
+    return { response: json({ ok: true, updated: result }), status: 200, owner };
+  }
+
+  if (method === "DELETE" && parts[0] === "notifications" && parts[1]) {
+    tx(db, () => {
+      const result = db.prepare("DELETE FROM notifications WHERE owner_id = ? AND id = ?").run(owner, parts[1]);
+      if (!result.changes) throw new RequestError(404, "Notification not found");
+      publish(db, owner, "notification.deleted", parts[1], { id: parts[1] });
+    });
+    return { response: json({ ok: true }), status: 200, owner };
+  }
+
+  if (key === "GET notification-preferences") {
+    return { response: json(notificationPreferences(db, owner)), status: 200, owner };
+  }
+
+  if (method === "PATCH" && parts[0] === "notification-preferences") {
+    const input = await body(req, 2048);
+    const keys = ["sessions", "passkeys", "twofactor", "tokens", "webhooks", "system"] as const;
+    const updates: Record<string, number> = {};
+    for (const field of keys) {
+      if (input[field] !== undefined) {
+        if (typeof input[field] !== "boolean") throw new RequestError(400, `${field} must be a boolean`);
+        updates[field] = input[field] ? 1 : 0;
+      }
+    }
+    if (!Object.keys(updates).length) throw new RequestError(400, "Nothing to update");
+    const current = notificationPreferences(db, owner);
+    const merged = { ...current, ...updates, updatedAt: Date.now() };
+    tx(db, () => {
+      db.prepare(
+        `INSERT INTO notification_preferences (user_id, sessions, passkeys, twofactor, tokens, webhooks, system, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(user_id) DO UPDATE SET
+           sessions = excluded.sessions, passkeys = excluded.passkeys, twofactor = excluded.twofactor,
+           tokens = excluded.tokens, webhooks = excluded.webhooks, system = excluded.system,
+           updated_at = excluded.updated_at`,
+      ).run(owner, merged.sessions ? 1 : 0, merged.passkeys ? 1 : 0, merged.twofactor ? 1 : 0,
+        merged.tokens ? 1 : 0, merged.webhooks ? 1 : 0, merged.system ? 1 : 0, Date.now());
+      publish(db, owner, "configuration.updated", owner, { resource: "notification_preferences" });
+    });
+    const { updatedAt, ...prefs } = merged;
+    return { response: json(prefs), status: 200, owner };
+  }
+
   if (method === "PATCH" && parts[0] === "notifications" && parts[1]) {
     tx(db, () => {
-      const result = db.prepare("UPDATE notifications SET read = 1 WHERE owner_id = ? AND id = ?").run(owner, parts[1]);
+      const result = db.prepare("UPDATE notifications SET read = 1, read_at = ? WHERE owner_id = ? AND id = ?").run(Date.now(), owner, parts[1]);
       if (!result.changes) throw new RequestError(404, "Notification not found");
       publish(db, owner, "notification.read", parts[1], { id: parts[1], read: true });
     });
@@ -3234,7 +3777,7 @@ async function route(req: Request, parts: string[], requestId: string): Promise<
     const matchOp = str(input.matchOp);
     const matchValue = str(input.matchValue).slice(0, 200);
     if (!name || !matchValue) return { response: json({ error: "Name and match value are required" }, 400), status: 400, owner };
-    if (!["allow", "deny", "log", "rate_limit"].includes(action)) return { response: json({ error: "Unknown action" }, 400), status: 400, owner };
+    if (!["allow", "deny", "log", "rate_limit", "challenge"].includes(action)) return { response: json({ error: "Unknown action" }, 400), status: 400, owner };
     if (!["path", "ip", "header", "ja4", "user_agent", "host", "method"].includes(matchKey) || !["equals", "starts_with", "contains", "cidr"].includes(matchOp)) {
       return { response: json({ error: "Unknown match" }, 400), status: 400, owner };
     }
@@ -3297,7 +3840,7 @@ async function route(req: Request, parts: string[], requestId: string): Promise<
     } : null;
     if (candidate) {
       if (!candidate.name || !candidate.matchValue) return { response: json({ error: "Name and match value are required" }, 400), status: 400, owner };
-      if (!["allow", "deny", "log", "rate_limit"].includes(candidate.action)) return { response: json({ error: "Unknown action" }, 400), status: 400, owner };
+      if (!["allow", "deny", "log", "rate_limit", "challenge"].includes(candidate.action)) return { response: json({ error: "Unknown action" }, 400), status: 400, owner };
       if (!["path", "ip", "header", "ja4", "user_agent", "host", "method"].includes(candidate.matchKey)
         || !["equals", "starts_with", "contains", "cidr"].includes(candidate.matchOp)) {
         return { response: json({ error: "Unknown match" }, 400), status: 400, owner };
@@ -3609,6 +4152,13 @@ async function route(req: Request, parts: string[], requestId: string): Promise<
     return { response: json({ output }), status: 200, owner };
   }
 
+  // The DNS control plane handles its provider-neutral routes first: record
+  // writes go through the engine's validation and conflict checks, while the
+  // legacy ecosystem routes below keep serving zones, resolve, health and the
+  // other operator surfaces unchanged.
+  const hub = await dnshubRoute(db, owner, method, parts, req);
+  if (hub) return { response: json(hub.body, hub.status), status: hub.status, owner };
+
   const ecosystem = await ecosystemRoute(db, owner, method, parts, req);
   if (ecosystem) return { response: json(ecosystem.body, ecosystem.status), status: ecosystem.status, owner };
 
@@ -3902,6 +4452,61 @@ function listTeam(owner: string) {
 function listSettings(owner: string) {
   const row = openDb().prepare("SELECT value FROM settings WHERE owner_id = ? AND key = 'recordPageViews'").get(owner) as { value: string } | undefined;
   return { recordPageViews: row ? row.value === "1" : true };
+}
+
+function readStellarExecutions() {
+  const path = process.env.MOBILECLOUD_STELLAR_DB?.trim();
+  if (!path) {
+    return {
+      configured: false,
+      network: "paper",
+      mainnet: "disabled",
+      records: [],
+      note: "The trading engine has no execution database configured. This page does not sign or submit.",
+    };
+  }
+  if (!existsSync(path)) {
+    return { configured: true, network: "paper", mainnet: "disabled", records: [], note: "The execution database file does not exist yet." };
+  }
+  try {
+    const stellar = new DatabaseSync(path, { readOnly: true });
+    const rows = stellar.prepare(
+      "SELECT intent_id, network, phase, destination, asset, amount_stroops, fee_stroops, tx_hash, ledger, reason, attempts, reconcile_attempts, submitted_unix FROM stellar_intents ORDER BY rowid DESC LIMIT 50",
+    ).all() as Array<Record<string, string | number | null | bigint>>;
+    stellar.close();
+    return {
+      configured: true,
+      network: "read from the engine database",
+      mainnet: "disabled",
+      records: rows.map((row) => ({
+        intentId: row.intent_id,
+        network: row.network,
+        phase: row.phase,
+        destination: row.destination,
+        asset: row.asset,
+        amountStroops: Number(row.amount_stroops),
+        feeStroops: Number(row.fee_stroops),
+        hash: typeof row.tx_hash === "string" && /^[a-f0-9]{64}$/i.test(row.tx_hash) ? row.tx_hash : null,
+        ledger: row.ledger == null ? null : Number(row.ledger),
+        reason: row.reason,
+        attempts: row.attempts == null ? 0 : Number(row.attempts),
+        reconcileAttempts: row.reconcile_attempts == null ? 0 : Number(row.reconcile_attempts),
+        submittedUnix: row.submitted_unix == null ? null : Number(row.submitted_unix),
+        // A hash is a hash. It is not a confirmation, and the console says so
+        // by showing the phase rather than implying success.
+        settled: row.phase === "confirmed",
+        // The link points at the testnet explorer, and only for a row the
+        // engine recorded on testnet with a well-formed hash.
+        explorer:
+          typeof row.tx_hash === "string" && row.network === "testnet" && /^[a-f0-9]{64}$/i.test(row.tx_hash)
+            ? `https://stellar.expert/explorer/testnet/tx/${row.tx_hash}`
+            : null,
+      })),
+      note: "Hashes are shown only when the engine stored one. Refresh reads the database again and does not submit a payment.",
+    };
+  } catch (error) {
+    return { configured: true, network: "paper", mainnet: "disabled", records: [], note: error instanceof Error ? error.message : "The execution database could not be read." };
+  }
 }
 
 function billing(user: User) {

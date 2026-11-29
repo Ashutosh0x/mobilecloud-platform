@@ -6,7 +6,7 @@ import { useRouter } from "next/navigation";
 import { Eye as EyeIcon, EyeSlash as EyeSlashIcon } from "@phosphor-icons/react";
 import { CSRF_HEADER, readCsrfCookie } from "@/lib/csrf";
 import { credentialToJson, getPasskey, supportsConditionalUi } from "@/lib/webauthn";
-import { useCloud } from "@/lib/store";
+import { request, useCloud } from "@/lib/store";
 import { Icon } from "@/components/Icons";
 
 /**
@@ -19,7 +19,7 @@ import { Icon } from "@/components/Icons";
  * path for an account that has not added a passkey yet.
  */
 
-type Mode = "choose" | "password" | "mobilecloud";
+type Mode = "choose" | "password" | "mobilecloud" | "twoFactor";
 type QrStatus = "WAITING" | "SCANNED" | "APPROVED" | "EXPIRED" | "DENIED";
 
 type QrSession = {
@@ -73,16 +73,27 @@ export default function LoginPage() {
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [unverifiedEmail, setUnverifiedEmail] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   const [qr, setQr] = useState<QrSession | null>(null);
   const [deadline, setDeadline] = useState(0);
   const [remaining, setRemaining] = useState(0);
   const [passkeyBusy, setPasskeyBusy] = useState(false);
   const [passkeyNote, setPasskeyNote] = useState<string | null>(null);
+  // The second factor: set when a password login answers with twoFactor.
+  const [pendingId, setPendingId] = useState<string | null>(null);
+  const [twoFactorCode, setTwoFactorCode] = useState("");
+  const [useRecovery, setUseRecovery] = useState(false);
   const next = useRef("/");
 
   useEffect(() => {
-    next.current = safeNext(new URLSearchParams(window.location.search).get("next"));
+    const search = new URLSearchParams(window.location.search);
+    next.current = safeNext(search.get("next"));
+    // Returning from a completed verification or with a prefilled address.
+    if (search.get("verified") === "1") setNotice("Email verified. Sign in to continue.");
+    const prefill = search.get("email");
+    if (prefill) setEmail(prefill);
   }, []);
 
   useEffect(() => {
@@ -262,11 +273,51 @@ export default function LoginPage() {
     event.preventDefault();
     setPending(true);
     setError(null);
+    setUnverifiedEmail(null);
     try {
-      await login({ email, password });
+      // The raw call, not store.login(): a two-factor account answers 200
+      // with a pending token and no session, and this page drives the second
+      // step before any refresh happens.
+      const data = (await request("auth/login", {
+        method: "POST",
+        body: JSON.stringify({ email, password }),
+      })) as { twoFactor?: boolean; pendingId?: string };
+      if (data.twoFactor && data.pendingId) {
+        setPendingId(data.pendingId);
+        setTwoFactorCode("");
+        setUseRecovery(false);
+        setMode("twoFactor");
+        return;
+      }
+      await refresh();
       router.replace(next.current);
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Sign-in failed");
+      const failure = caught as Error & { code?: string };
+      setError(failure.message);
+      // The verification gate: point straight at the code entry instead of
+      // leaving the message as a dead end.
+      if (failure.code === "email_unverified") setUnverifiedEmail(email);
+    } finally {
+      setPending(false);
+    }
+  }
+
+  async function onTwoFactorSubmit(event: FormEvent) {
+    event.preventDefault();
+    if (!pendingId) return;
+    setPending(true);
+    setError(null);
+    try {
+      await request("auth/totp/verify", {
+        method: "POST",
+        body: JSON.stringify(useRecovery
+          ? { pendingId, recoveryCode: twoFactorCode }
+          : { pendingId, code: twoFactorCode }),
+      });
+      await refresh();
+      router.replace(next.current);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Verification failed");
     } finally {
       setPending(false);
     }
@@ -371,10 +422,10 @@ export default function LoginPage() {
 
         {mode === "password" && (
           <form onSubmit={onPasswordSubmit}>
-            <p className="sub">Sign in with the account your operator provisioned.</p>
+            <p className="sub">Sign in with your email address and password.</p>
             <label className="field">
-              Email
-              <input type="email" autoComplete="username webauthn" value={email} onChange={(event) => setEmail(event.target.value)} required />
+              Email address
+              <input type="email" autoComplete="username webauthn" placeholder="Enter your email address" value={email} onChange={(event) => setEmail(event.target.value)} required />
             </label>
             <label className="field">
               Password
@@ -398,6 +449,11 @@ export default function LoginPage() {
                 </button>
               </span>
             </label>
+            <div className="auth-row">
+              <Link className="auth-link" href={`/forgot-password${email ? `?email=${encodeURIComponent(email)}` : ""}`}>
+                Forgot password?
+              </Link>
+            </div>
             <button className="primary" type="submit" disabled={pending}>
               {pending ? "Signing in…" : "Sign in"}
             </button>
@@ -407,8 +463,60 @@ export default function LoginPage() {
           </form>
         )}
 
+        {mode === "twoFactor" && pendingId && (
+          <form onSubmit={onTwoFactorSubmit}>
+            <p className="sub">
+              Two-factor authentication is active on this account. Enter a code from your authenticator app
+              {useRecovery ? " — recovery codes go in the same box." : "."}
+            </p>
+            <label className="field">
+              {useRecovery ? "Recovery code" : "Verification code"}
+              <input
+                type="text"
+                inputMode={useRecovery ? "text" : "numeric"}
+                autoComplete="one-time-code"
+                placeholder={useRecovery ? "ABCDE-FGHIJ" : "123456"}
+                value={twoFactorCode}
+                onChange={(event) => setTwoFactorCode(event.target.value)}
+                required
+                autoFocus
+              />
+            </label>
+            <button className="primary" type="submit" disabled={pending || !twoFactorCode.trim()}>
+              {pending ? "Verifying…" : "Verify and sign in"}
+            </button>
+            <button
+              className="ghost"
+              type="button"
+              onClick={() => { setUseRecovery((value) => !value); setTwoFactorCode(""); }}
+            >
+              {useRecovery ? "Use an authenticator code" : "Use a recovery code"}
+            </button>
+            <button
+              className="ghost"
+              type="button"
+              onClick={() => { setMode("password"); setPendingId(null); setTwoFactorCode(""); }}
+            >
+              Back
+            </button>
+          </form>
+        )}
+
         {error && <p className="banner bad" role="alert">{error}</p>}
+        {unverifiedEmail && (
+          <p className="banner">
+            Haven't verified yet?{" "}
+            <Link className="auth-link" href={`/verify-email?email=${encodeURIComponent(unverifiedEmail)}&flow=signup`}>
+              Enter your verification code
+            </Link>
+          </p>
+        )}
+        {notice && !error && <p className="banner" role="status">{notice}</p>}
         {state.status === "error" && <p className="banner bad">{state.error}</p>}
+
+        <p className="auth-footer">
+          Don't have an account? <Link className="auth-link" href="/register">Create account</Link>
+        </p>
       </div>
     </main>
   );

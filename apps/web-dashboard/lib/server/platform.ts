@@ -1,6 +1,7 @@
 import { readdirSync, statSync } from "node:fs";
 import { isIP } from "node:net";
 import { join } from "node:path";
+import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { newId } from "./db.ts";
 import { lookupGeo } from "./geo.ts";
@@ -12,15 +13,26 @@ const CRAWLERS = ["GPTBot", "ClaudeBot", "Bytespider", "Googlebot", "bingbot", "
 
 export function clientIp(req: Request) {
   // Do not trust caller-provided forwarding headers. Only opt in behind a
-  // private ingress that strips and sets this dedicated header on every request.
-  if (process.env.MOBILECLOUD_TRUST_PROXY === "1") {
+  // private ingress that strips and sets this dedicated header on every
+  // request. The attribution source travels with the address so analytics
+  // can distinguish a trusted observation from an unattributed one.
+  if (trustedProxyEnabled()) {
     const address = req.headers.get("x-mobilecloud-client-ip")?.trim() ?? "";
-    if (isIP(address)) return address;
+    if (isIP(address)) return { address, source: "trusted-proxy" as const };
   }
-  return "unknown";
+  return { address: "unknown", source: null };
+}
+
+export function trustedProxyEnabled(): boolean {
+  return process.env.MOBILECLOUD_TRUST_PROXY === "1";
 }
 
 export function observedJa4(req: Request) {
+  // A TLS fingerprint can only be observed by the TLS termination layer. The
+  // header is accepted exclusively when a trusted ingress is configured and
+  // is expected to have set it; a client-supplied value must never satisfy a
+  // JA4 rule or appear in analytics.
+  if (!trustedProxyEnabled()) return null;
   const header = req.headers.get("x-ja4-fingerprint")?.trim() ?? "";
   return JA4.test(header) ? header.toLowerCase() : null;
 }
@@ -72,15 +84,38 @@ export function isValidIpCidr(value: string) {
     && prefix <= (parsed?.bits ?? 0);
 }
 
-function matches(rule: Rule, req: Request, path: string) {
+/** The observable fields used to evaluate a rule, independent of a live Request. */
+export type RuleContext = {
+  path: string;
+  ip: string;
+  ja4: string | null;
+  userAgent: string;
+  host: string;
+  method: string;
+  header: (name: string) => string;
+};
+
+function requestContext(req: Request, path: string): RuleContext {
+  return {
+    path: `/${path}`,
+    ip: clientIp(req).address,
+    ja4: observedJa4(req),
+    userAgent: req.headers.get("user-agent") ?? "",
+    host: req.headers.get("host") ?? "",
+    method: req.method.toUpperCase(),
+    header: (name: string) => req.headers.get(name) ?? "",
+  };
+}
+
+function matches(rule: Rule, ctx: RuleContext) {
   let subject = "";
-  if (rule.match_key === "path") subject = `/${path}`;
-  else if (rule.match_key === "ip") subject = clientIp(req);
-  else if (rule.match_key === "header") subject = req.headers.get(rule.header_name ?? "") ?? "";
-  else if (rule.match_key === "ja4") subject = observedJa4(req) ?? "";
-  else if (rule.match_key === "user_agent") subject = req.headers.get("user-agent") ?? "";
-  else if (rule.match_key === "host") subject = req.headers.get("host") ?? "";
-  else if (rule.match_key === "method") subject = req.method.toUpperCase();
+  if (rule.match_key === "path") subject = ctx.path;
+  else if (rule.match_key === "ip") subject = ctx.ip;
+  else if (rule.match_key === "header") subject = ctx.header(rule.header_name ?? "");
+  else if (rule.match_key === "ja4") subject = ctx.ja4 ?? "";
+  else if (rule.match_key === "user_agent") subject = ctx.userAgent;
+  else if (rule.match_key === "host") subject = ctx.host;
+  else if (rule.match_key === "method") subject = ctx.method;
   else return false;
   if (!subject) return false;
   if (rule.match_op === "cidr") return rule.match_key === "ip" && ipInCidr(subject, rule.match_value);
@@ -105,37 +140,90 @@ type Rule = {
   priority: number;
 };
 
+/**
+ * Proof-of-work challenge for the `challenge` action.
+ *
+ * The control plane issues a nonce and a leading-zero-bits difficulty. The
+ * client solves it by finding a hex solution such that
+ * `sha256(nonce + solution)` starts with `difficulty` zero bits. The solution
+ * is stateless: it is checked per request against the nonce the client echoes
+ * back, so the server stores no challenge state. A failed or absent solution
+ * keeps the request challenged (401) rather than allowing it.
+ */
+const POW_DIFFICULTY = Number(process.env.MOBILECLOUD_FW_POW_DIFFICULTY ?? 4);
+
+function verifyPow(nonce: string, solution: string, difficulty = POW_DIFFICULTY): boolean {
+  if (!nonce || !solution || difficulty < 0) return false;
+  const digest = createHash("sha256").update(`${nonce}${solution}`).digest();
+  let bits = 0;
+  for (const byte of digest) {
+    if (byte === 0) { bits += 8; continue; }
+    bits += Math.clz32(byte) - 24;
+    break;
+  }
+  return bits >= difficulty;
+}
+
 export function inspectRequest(
   db: DatabaseSync,
   owner: string,
   req: Request,
   path: string,
   requestId = newId(),
-): { status: number; error: string } | null {
+): { status: number; error: string; body?: unknown } | null {
   if (EXEMPT.has(path) || path.startsWith("firewall") || path.startsWith("auth/")) return null;
+  const ctx = requestContext(req, path);
+  const powNonce = req.headers.get("x-mc-challenge-nonce")?.trim() ?? "";
+  const powSolution = req.headers.get("x-mc-challenge-solution")?.trim() ?? "";
+  const powSolved = powNonce !== "" && verifyPow(powNonce, powSolution);
   const rules = db.prepare(
     "SELECT id, name, action, match_key, match_op, match_value, header_name, limit_count, window_sec, enabled, priority FROM firewall_rules WHERE owner_id = ? AND enabled = 1 ORDER BY priority ASC, created_at ASC",
   ).all(owner) as Rule[];
   for (const rule of rules) {
-    if (!matches(rule, req, path)) continue;
-    const ip = clientIp(req);
+    if (!matches(rule, ctx)) continue;
+    if (rule.action === "challenge" && powSolved) continue;
+    const ip = ctx.ip;
+    const userAgent = ctx.userAgent.slice(0, 180) || null;
+    const host = ctx.host || null;
+    const ja4 = ctx.ja4;
+    const method = ctx.method.slice(0, 16);
     if (rule.action === "rate_limit") {
       const windowMs = Math.max(1, rule.window_sec ?? 60) * 1000;
       const count = db.prepare(
         "SELECT COUNT(*) AS n FROM firewall_events WHERE owner_id = ? AND rule_id = ? AND ip = ? AND at >= ?",
       ).get(owner, rule.id, ip, Date.now() - windowMs) as { n: number };
+      const throttled = count.n + 1 > (rule.limit_count ?? 60);
       db.prepare(
-        "INSERT INTO firewall_events (id, owner_id, rule_id, action, path, ip, at, user_agent, host, ja4, method, request_id) VALUES (?, ?, ?, 'rate_limit', ?, ?, ?, ?, ?, ?, ?, ?)",
-      ).run(newId(), owner, rule.id, `/${path}`, ip, Date.now(), req.headers.get("user-agent")?.slice(0, 180) ?? null, req.headers.get("host"), observedJa4(req), req.method.slice(0, 16), requestId);
-      if (count.n + 1 > (rule.limit_count ?? 60)) {
+        "INSERT INTO firewall_events (id, owner_id, rule_id, action, path, ip, at, user_agent, host, ja4, method, request_id, enforced) VALUES (?, ?, ?, 'rate_limit', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      ).run(newId(), owner, rule.id, ctx.path, ip, Date.now(), userAgent, host, ja4, method, requestId, throttled ? 1 : 0);
+      if (throttled) {
         return { status: 429, error: `Rate limit "${rule.name}" exceeded` };
       }
       continue;
     }
     db.prepare(
-      "INSERT INTO firewall_events (id, owner_id, rule_id, action, path, ip, at, user_agent, host, ja4, method, request_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-    ).run(newId(), owner, rule.id, rule.action, `/${path}`, ip, Date.now(), req.headers.get("user-agent")?.slice(0, 180) ?? null, req.headers.get("host"), observedJa4(req), req.method.slice(0, 16), requestId);
+      "INSERT INTO firewall_events (id, owner_id, rule_id, action, path, ip, at, user_agent, host, ja4, method, request_id, enforced) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)",
+    ).run(newId(), owner, rule.id, rule.action, ctx.path, ip, Date.now(), userAgent, host, ja4, method, requestId);
     if (rule.action === "deny") return { status: 403, error: `Blocked by firewall rule "${rule.name}"` };
+    if (rule.action === "challenge") {
+      const nonce = createHash("sha256").update(`${owner}:${rule.id}:${Math.floor(Date.now() / 60_000)}:${ip}`).digest("hex").slice(0, 24);
+      return {
+        status: 401,
+        error: `Firewall challenge required by "${rule.name}"`,
+        body: {
+          challenge: {
+            type: "proof_of_work",
+            ruleId: rule.id,
+            ruleName: rule.name,
+            nonce,
+            difficulty: POW_DIFFICULTY,
+            algorithm: "sha256",
+            hint: "Set x-mc-challenge-nonce and x-mc-challenge-solution (hex) so sha256(nonce+solution) has the required leading zero bits, then retry the same request.",
+            stepUp: "A passkey step-up token is also accepted on financial actions; this control-plane challenge is proof-of-work only.",
+          },
+        },
+      };
+    }
     if (rule.action === "allow") return null;
   }
   return null;
@@ -155,6 +243,52 @@ export function listFirewallEvents(db: DatabaseSync, owner: string) {
      LEFT JOIN firewall_rules r ON r.owner_id = e.owner_id AND r.id = e.rule_id
      WHERE e.owner_id = ? ORDER BY e.at DESC LIMIT 100`,
   ).all(owner);
+}
+
+/**
+ * Replays a rule against recently stored firewall events without enforcing it.
+ *
+ * This is the "shadow mode" / dry-run: the rule's match logic is evaluated
+ * against the last N observed events, and we report how many would have
+ * matched and a sample of them. No new events are written and no response is
+ * altered, so a rule can be safely validated before it is enabled.
+ */
+export function dryRunRule(db: DatabaseSync, owner: string, ruleId: string, limit = 1000) {
+  const rule = db.prepare(
+    "SELECT id, name, action, match_key, match_op, match_value, header_name, limit_count, window_sec, enabled, priority FROM firewall_rules WHERE owner_id = ? AND id = ?",
+  ).get(owner, ruleId) as Rule | undefined;
+  if (!rule) return null;
+  const rows = db.prepare(
+    "SELECT id, path, ip, user_agent AS userAgent, host, ja4, method, at FROM firewall_events WHERE owner_id = ? ORDER BY at DESC LIMIT ?",
+  ).all(owner, limit) as { id: string; path: string; ip: string; userAgent: string | null; host: string | null; ja4: string | null; method: string | null; at: number }[];
+  const matchedRows: { eventId: string; path: string; ip: string; method: string | null; at: number }[] = [];
+  for (const row of rows) {
+    const ctx: RuleContext = {
+      path: row.path,
+      ip: row.ip,
+      ja4: row.ja4,
+      userAgent: row.userAgent ?? "",
+      host: row.host ?? "",
+      method: row.method ?? "",
+      header: () => "",
+    };
+    if (matches(rule, ctx)) {
+      matchedRows.push({ eventId: row.id, path: row.path, ip: row.ip, method: row.method, at: row.at });
+      if (matchedRows.length >= 20) break;
+    }
+  }
+  return {
+    ruleId: rule.id,
+    ruleName: rule.name,
+    action: rule.action,
+    enabled: rule.enabled === 1,
+    sampled: rows.length,
+    matched: matchedRows.length,
+    matchRate: rows.length > 0 ? matchedRows.length / rows.length : 0,
+    wouldBlock: rule.action === "deny" || rule.action === "rate_limit" || rule.action === "challenge",
+    sample: matchedRows,
+    note: "Matches are computed against stored firewall_events only. Headers other than User-Agent/Host cannot be replayed, so header-based rules report a lower bound.",
+  };
 }
 
 const WINDOWS = {
@@ -181,58 +315,76 @@ function bucketSize(window: TrafficWindow) {
 }
 
 function emptyBucket() {
-  return { requests: 0, allowed: 0, denied: 0, logged: 0, rateLimited: 0 };
+  return {
+    requests: 0,
+    // The firewall dimension counts actual rule matches recorded as events;
+    // it is never derived from HTTP statuses.
+    allowed: 0, denied: 0, logged: 0, rateLimited: 0, challenged: 0,
+  };
 }
 
+/**
+ * The traffic summary behind the analytics dashboard.
+ *
+ * Two dimensions that must never be conflated:
+ *
+ *   1. `requests` — authenticated control-plane API calls this process
+ *      observed and persisted (path, status, duration). This is NOT traffic
+ *      "protected by the firewall"; it is this server's own API surface.
+ *   2. the firewall dimension — actual rule matches from `firewall_events`,
+ *      each recorded by `inspectRequest` when a rule matched, with `enforced`
+ *      telling whether the response was actually altered (deny, challenge,
+ *      over-limit 429). An HTTP 200 is never counted as an allow.
+ *
+ * Every count comes from stored rows; nothing is interpolated, and empty
+ * buckets are genuinely zero observations.
+ */
 export function trafficSummary(db: DatabaseSync, owner: string, window: TrafficWindow = "24h") {
   const now = Date.now();
   const since = now - WINDOWS[window];
   const size = bucketSize(window);
   const bucketRows = db.prepare(`
     SELECT CAST(at / ? AS INTEGER) * ? AS start,
-           COUNT(*) AS requests,
-           SUM(CASE WHEN status < 400 AND status != 429 THEN 1 ELSE 0 END) AS allowed,
-           SUM(CASE WHEN status = 429 THEN 1 ELSE 0 END) AS rateLimited
+           COUNT(*) AS requests
     FROM requests
     WHERE owner_id = ? AND at >= ?
     GROUP BY start
-  `).all(size, size, owner, since) as { start: number; requests: number; allowed: number; rateLimited: number }[];
+  `).all(size, size, owner, since) as { start: number; requests: number }[];
   const buckets = new Map<number, ReturnType<typeof emptyBucket>>();
   const first = Math.floor(since / size) * size;
   for (let start = first; start <= now; start += size) buckets.set(start, emptyBucket());
   let requests = 0;
-  let allowed = 0;
-  let rateLimited = 0;
   for (const row of bucketRows) {
     const bucket = buckets.get(row.start) ?? emptyBucket();
     bucket.requests = Number(row.requests);
-    bucket.allowed = Number(row.allowed ?? 0);
-    bucket.rateLimited = Number(row.rateLimited ?? 0);
     buckets.set(row.start, bucket);
     requests += bucket.requests;
-    allowed += bucket.allowed;
-    rateLimited += bucket.rateLimited;
   }
 
+  // The firewall dimension: real rule matches, split by action, with the
+  // enforced flag separating "the rule altered the response" from "the rule
+  // matched and the request continued".
   const eventRows = db.prepare(`
-    SELECT action, CAST(at / ? AS INTEGER) * ? AS start, COUNT(*) AS count
+    SELECT action, SUM(CASE WHEN enforced = 1 THEN 1 ELSE 0 END) AS enforcedCount,
+           COUNT(*) AS count, CAST(at / ? AS INTEGER) * ? AS start
     FROM firewall_events
     WHERE owner_id = ? AND at >= ?
     GROUP BY action, start
-  `).all(size, size, owner, since) as { action: string; start: number; count: number }[];
-  let denied = 0;
-  let logged = 0;
+  `).all(size, size, owner, since) as { action: string; enforcedCount: number; count: number; start: number }[];
+  const firewall = { evaluated: 0, allowed: 0, denied: 0, logged: 0, rateLimited: 0, challenged: 0 };
   for (const event of eventRows) {
     const bucket = buckets.get(event.start) ?? emptyBucket();
     buckets.set(event.start, bucket);
-    if (event.action === "deny") {
-      denied += Number(event.count);
-      bucket.denied += Number(event.count);
-    } else if (event.action === "log") {
-      logged += Number(event.count);
-      bucket.logged += Number(event.count);
-    }
+    const enforced = Number(event.enforcedCount ?? 0);
+    const matched = Number(event.count);
+    firewall.evaluated += matched;
+    if (event.action === "allow") { firewall.allowed += enforced; bucket.allowed += enforced; }
+    else if (event.action === "deny") { firewall.denied += enforced; bucket.denied += enforced; }
+    else if (event.action === "log") { firewall.logged += matched; bucket.logged += matched; }
+    else if (event.action === "rate_limit") { firewall.rateLimited += enforced; bucket.rateLimited += enforced; }
+    else if (event.action === "challenge") { firewall.challenged += enforced; bucket.challenged += enforced; }
   }
+
   const rank = (column: "path" | "user_agent" | "ja4" | "ip") => {
     const where = column === "ip" ? "AND ip IS NOT NULL AND ip != 'unknown'"
       : column === "ja4" ? "AND ja4 IS NOT NULL"
@@ -248,8 +400,23 @@ export function trafficSummary(db: DatabaseSync, owner: string, window: TrafficW
   };
   const topIps = rank("ip").map((row) => {
     const geo = lookupGeo(row.value);
-    return geo ? { ...row, country: geo.country } : row;
+    return geo
+      ? { ...row, country: geo.country, asn: geo.asn?.number ?? null, asnName: geo.asn?.name ?? null }
+      : { ...row, country: null, asn: null, asnName: null };
   });
+  // ASN ranking is derived from the top IPs (the only IPs we resolve offline),
+  // so it is an approximation over the most active networks, not every request.
+  const asnAgg = new Map<string, { asn: number | null; name: string | null; count: number }>();
+  for (const row of topIps) {
+    const key = row.asn === null ? "unknown" : String(row.asn);
+    const existing = asnAgg.get(key) ?? { asn: row.asn, name: row.asnName, count: 0 };
+    existing.count += row.count;
+    asnAgg.set(key, existing);
+  }
+  const topAsns = [...asnAgg.values()]
+    .filter((row) => row.asn !== null)
+    .sort((a, b) => b.count - a.count || (a.asn ?? 0) - (b.asn ?? 0))
+    .map((row) => ({ asn: row.asn, name: row.name, count: row.count }));
   const distributionTotals = {
     path: requests,
     ip: Number(db.prepare("SELECT COUNT(*) AS count FROM requests WHERE owner_id = ? AND at >= ? AND ip IS NOT NULL AND ip != 'unknown'").get(owner, since)?.count ?? 0),
@@ -263,28 +430,50 @@ export function trafficSummary(db: DatabaseSync, owner: string, window: TrafficW
       WHERE owner_id = ? AND at >= ? AND instr(lower(user_agent), lower(?)) > 0
     `).get(owner, since, token)?.count ?? 0),
   })).filter((row) => row.count > 0);
+  const attributedRows = db.prepare(
+    "SELECT COUNT(*) AS count FROM requests WHERE owner_id = ? AND at >= ? AND ip_source = 'trusted-proxy'",
+  ).get(owner, since) as { count: number };
   return {
     window,
+    // Scope metadata: every displayed number has a definition and an
+    // observation window the UI can show next to it.
+    scope: {
+      requestsScope: "Authenticated requests this control-plane process served and stored. This is not internet or upstream edge traffic, and it is not traffic protected by the firewall.",
+      firewallScope: "Firewall rule matches on authenticated requests, recorded by this process. Requests that matched no rule, and exempt paths (auth, firewall, overview, metrics, analytics, events, vitals, host, search), produced no decision.",
+      windowStart: since,
+      windowEnd: now,
+      generatedAt: now,
+      clientIpAttribution: trustedProxyEnabled()
+        ? `Trusted proxy mode: client IPs come from x-mobilecloud-client-ip set by the private ingress. ${attributedRows.count} of ${requests} stored requests carried one.`
+        : "Trusted proxy mode is off: forwarded headers are ignored and client IPs are recorded as unattributed. Set MOBILECLOUD_TRUST_PROXY=1 behind a private ingress that owns this header.",
+      ja4Source: trustedProxyEnabled()
+        ? "JA4 digests come from x-ja4-fingerprint set by the trusted ingress."
+        : "Trusted proxy mode is off: JA4 headers are ignored, so no JA4 observation can exist.",
+      asnSource: "Country and ASN come from the local geoip.csv table (columns: CIDR, country, lat, lon, optional ASN number and name). An ASN appears only when that table covers the observed IP.",
+      rateLimitDefinition: "Rate limited counts matches of rate-limit rules that actually returned 429 (enforced), not matches that stayed under the limit.",
+      unrecordedScope: "Requests that failed authentication are not recorded, because no account exists to store them under.",
+    },
     requests,
-    allowed,
-    denied,
-    challenged: null as null,
-    logged,
-    rateLimited,
+    firewall,
     buckets: [...buckets.entries()].sort((a, b) => a[0] - b[0]).map(([start, bucket]) => ({ start, ...bucket })),
     topPaths: rank("path"),
     topAgents: rank("user_agent"),
     topJa4: rank("ja4"),
     topIps,
+    topAsns,
     distributionTotals,
     crawlerTokens,
     notes: [
-      "Counts are API requests stored by this control-plane process. This is not internet-wide or upstream edge traffic.",
-      "Allowed is a stored status below 400. Denied is a firewall deny event. Rate limited is a stored HTTP 429.",
-      "Challenge is not implemented, so that figure stays empty.",
-      "JA4 rows appear only when the request included an x-ja4-fingerprint header with JA4 shape.",
-      "A country appears on an IP only when the local geoip.csv contains that network. ASN is not measured.",
+      "All traffic is authenticated control-plane API requests stored by this process. It is not internet-wide or upstream edge traffic.",
+      "Firewall decisions come only from firewall_events: a rule matched and was recorded. A stored HTTP 200 is never counted as an allow.",
+      "Allowed / Denied / Challenged / Rate limited count enforced decisions (the response was actually altered). Logged counts log-rule matches. Challenged counts proof-of-work challenges issued.",
+      "Exempt paths (auth, firewall, overview, metrics, analytics, events, vitals, host, search) are never firewall-evaluated, so they cannot appear in the firewall dimension.",
+      "Challenge returns 401 with a proof-of-work nonce (sha256, leading zero bits); a solved challenge is accepted on the next request and produces no event.",
+      "JA4 rows appear only in trusted-proxy mode, from the ingress-set x-ja4-fingerprint header. Client-supplied fingerprints are ignored.",
+      "A country and ASN appear on an IP only when the local geoip.csv contains that network. ASN is optional (columns 5 and 6 of geoip.csv).",
+      "Top ASNs are aggregated from the top resolved IPs only, so they are an approximation over the most active networks, not every request.",
       "Crawler rows are names found inside User-Agent. This process does not score bots.",
+      "Requests that failed authentication are not recorded, because no account exists to store them under.",
     ],
   };
 }

@@ -1,18 +1,87 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
+import { countCredentials } from "./passkey.ts";
 import { hashPassword, newId, tokenHash, verifyPassword } from "./db.ts";
 import { publish, tx } from "./events.ts";
 
 const GATE = "mc_gate";
 
-export function notify(db: DatabaseSync, owner: string, type: string, title: string, message: string) {
+export type NotifyOptions = {
+  /** The related resource (credential id, session id, delivery id…). */
+  resourceId?: string;
+  /** Safe, non-sensitive context: never codes, secrets, or token values. */
+  metadata?: Record<string, unknown>;
+  /** Console route the notification links to. */
+  actionUrl?: string;
+  /**
+   * Idempotency: a second notification with the same key for the same
+   * account is a duplicate (a retried delivery, a repeated event pass) and
+   * is skipped rather than shown twice.
+   */
+  dedupeKey?: string;
+};
+
+/** The preference category a notification type belongs to. */
+export function notificationCategory(type: string): "sessions" | "passkeys" | "twofactor" | "tokens" | "webhooks" | "security" | "system" {
+  if (type.startsWith("auth.session") || type.startsWith("session.")) return "sessions";
+  if (type.startsWith("auth.passkey")) return "passkeys";
+  if (type.startsWith("auth.twofactor") || type.startsWith("auth.totp")) return "twofactor";
+  if (type.startsWith("auth.token")) return "tokens";
+  if (type.startsWith("webhook.")) return "webhooks";
+  if (type.startsWith("auth.suspicious") || type.startsWith("firewall.") || type.startsWith("auth.password_reset")) return "security";
+  return "system";
+}
+
+/** Reads the account's preferences; absent rows mean every category is on. */
+export function notificationPreferences(db: DatabaseSync, owner: string) {
+  const row = db.prepare(
+    "SELECT sessions, passkeys, twofactor, tokens, webhooks, system FROM notification_preferences WHERE user_id = ?",
+  ).get(owner) as Record<string, number> | undefined;
+  return {
+    sessions: row ? row.sessions === 1 : true,
+    passkeys: row ? row.passkeys === 1 : true,
+    twofactor: row ? row.twofactor === 1 : true,
+    tokens: row ? row.tokens === 1 : true,
+    webhooks: row ? row.webhooks === 1 : true,
+    system: row ? row.system === 1 : true,
+    // Security notifications are mandatory: they are always delivered and
+    // have no preference toggle anywhere in the product.
+    security: true,
+  };
+}
+
+export function notify(db: DatabaseSync, owner: string, type: string, title: string, message: string, options: NotifyOptions = {}) {
+  const category = notificationCategory(type);
+  // Optional categories respect the account's preferences; security events
+  // are always persisted regardless of any toggle.
+  if (category !== "security") {
+    const prefs = db.prepare(
+      `SELECT ${category} AS enabled FROM notification_preferences WHERE user_id = ?`,
+    ).get(owner) as { enabled: number } | undefined;
+    if (prefs && prefs.enabled !== 1) return;
+  }
   const insert = () => {
     const id = newId();
     const excerpt = message.slice(0, 500);
-    db.prepare(
-      "INSERT INTO notifications (id, owner_id, type, title, message, read, at) VALUES (?, ?, ?, ?, ?, 0, ?)",
-    ).run(id, owner, type, title, excerpt, Date.now());
-    publish(db, owner, "notification.created", id, { id, type, title, message: excerpt });
+    const metadata = options.metadata ? JSON.stringify(options.metadata) : null;
+    try {
+      db.prepare(
+        "INSERT INTO notifications (id, owner_id, type, title, message, read, at, read_at, resource_id, metadata, action_url, dedupe_key) VALUES (?, ?, ?, ?, ?, 0, ?, NULL, ?, ?, ?, ?)",
+      ).run(id, owner, type, title, excerpt, Date.now(), options.resourceId ?? null, metadata, options.actionUrl ?? null, options.dedupeKey ?? null);
+    } catch (error) {
+      // The partial unique index on (owner, dedupe_key) rejects a duplicate:
+      // that is the desired outcome for a retried event, not a failure.
+      const err = error as { code?: string; errcode?: number; message?: string };
+      const duplicate = err.code === "SQLITE_CONSTRAINT" || err.errcode === 2067
+        || /unique constraint/i.test(err.message ?? "");
+      if (duplicate) return;
+      throw error;
+    }
+    publish(db, owner, "notification.created", id, {
+      id, type, title, message: excerpt,
+      resourceId: options.resourceId ?? null,
+      actionUrl: options.actionUrl ?? null,
+    });
   };
   if (db.isTransaction) insert();
   else tx(db, insert);
@@ -22,11 +91,29 @@ export function notify(db: DatabaseSync, owner: string, type: string, title: str
 
 export function listNotifications(db: DatabaseSync, owner: string) {
   return db.prepare(
-    "SELECT id, type, title, message, read, at FROM notifications WHERE owner_id = ? ORDER BY at DESC LIMIT 50",
+    `SELECT id, type, title, message, read, at, read_at AS readAt, resource_id AS resourceId,
+            metadata, action_url AS actionUrl
+     FROM notifications WHERE owner_id = ? ORDER BY at DESC LIMIT 100`,
   ).all(owner).map((row) => {
-    const item = row as { id: string; type: string; title: string; message: string; read: number; at: number };
-    return { ...item, read: item.read === 1 };
+    const item = row as { id: string; type: string; title: string; message: string; read: number; at: number; readAt: number | null; resourceId: string | null; metadata: string | null; actionUrl: string | null };
+    let metadata: Record<string, unknown> | null = null;
+    if (item.metadata) {
+      try { metadata = JSON.parse(item.metadata) as Record<string, unknown>; } catch { metadata = null; }
+    }
+    return {
+      ...item,
+      read: item.read === 1,
+      readAt: item.readAt,
+      resourceId: item.resourceId,
+      metadata,
+      actionUrl: item.actionUrl,
+    };
   });
+}
+
+/** Unread count straight from the database. */
+export function unreadNotificationCount(db: DatabaseSync, owner: string): number {
+  return Number((db.prepare("SELECT COUNT(*) AS n FROM notifications WHERE owner_id = ? AND read = 0").get(owner) as { n: number }).n);
 }
 
 export function listSessions(db: DatabaseSync, owner: string, currentHash: string | null) {
@@ -188,12 +275,22 @@ export function listWebhooks(db: DatabaseSync, owner: string) {
   ).all(owner);
 }
 
-export function identityProviders() {
+export function identityProviders(db?: DatabaseSync, owner?: string) {
+  // The Passkeys row reflects the built-in first-party WebAuthn provider: its
+  // relying-party id derives from the console origin, so it is available
+  // wherever the console itself is. The detail names the account's actual
+  // credential count instead of pretending a configuration is missing.
+  const passkeyCount = db && owner ? countCredentials(db, owner) : null;
+  const passkeyDetail = passkeyCount === null
+    ? "First-party WebAuthn on this server: register, sign in, and step up with fingerprint, face or device PIN."
+    : passkeyCount === 1
+      ? "First-party WebAuthn on this server. 1 passkey registered for this account."
+      : `First-party WebAuthn on this server. ${passkeyCount} passkeys registered for this account.`;
   return [
     { name: "Password session", state: "active", detail: "Scrypt password and an httpOnly session cookie on this server." },
     { name: "Personal access tokens", state: "active", detail: "Bearer tokens are stored as SHA-256 hashes and shown once." },
     { name: "Device code", state: "active", detail: "A signed-in browser can approve a code. No password is typed into a shell." },
-    { name: "Passkeys", state: "unavailable", detail: "WebAuthn is not configured on this server." },
+    { name: "Passkeys", state: "active", detail: passkeyDetail },
     { name: "GitHub, GitLab, Google", state: "unavailable", detail: "No OAuth client id or secret is configured." },
     { name: "SAML and SCIM", state: "unavailable", detail: "No enterprise identity provider is configured." },
     { name: "Magic link email", state: "unavailable", detail: "No SMTP server is configured, so a link would not be delivered." },

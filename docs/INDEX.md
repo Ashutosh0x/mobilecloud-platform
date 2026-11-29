@@ -2,7 +2,7 @@
 
 The handbook for people is [`index.html`](index.html) (light background). GitHub Pages publishes this `docs/` folder. Setup starts at [`getting-started/INSTALLATION.md`](getting-started/INSTALLATION.md). The markdown map of the new tree is [`README.md`](README.md).
 
-The web console and Android register is [WEB-ANDROID-AUDIT-2026-11.md](WEB-ANDROID-AUDIT-2026-11.md). [SECURITY-AUDIT-2026-11.md](SECURITY-AUDIT-2026-11.md) still describes commit `8305cee`.
+The web console and Android register is [WEB-ANDROID-AUDIT-2026-11.md](WEB-ANDROID-AUDIT-2026-11.md). [SECURITY-AUDIT-2026-11.md](SECURITY-AUDIT-2026-11.md) still describes commit `8305cee`. The current whole-repository pass is [FULL-CODEBASE-AUDIT-2026-11.md](FULL-CODEBASE-AUDIT-2026-11.md).
 
 # FurlPay Proof-of-Reserve Documentation
 
@@ -60,10 +60,13 @@ on testnet on 2026-11-21 — including live rejections of six attack classes.
 | [DOMAIN-CONFIGURATION-UI-UX-2026.md](DOMAIN-CONFIGURATION-UI-UX-2026.md) | Domain configuration UX across the web console and Android app: DNS provider auto-detection, verification, SSL/TLS lifecycle, real-time sync, and the state/error matrix |
 | [DOMAINS.md](DOMAINS.md) | Honest status ledger for the domain configuration lifecycle: what is implemented per phase, what is not, and how to verify it |
 | [CHAINS.md](CHAINS.md) | Live read-only Stellar (Soroban) and XRP Ledger (Clio) mainnet chain health: the endpoints and methods, the refresh cadence, the status semantics, and the trading-readiness boundary |
+| [STELLAR-EXECUTION.md](STELLAR-EXECUTION.md) | Native XLM payment execution: paper default, testnet authorization, mainnet rejection, the transaction-hash-before-submit rule, the intent lifecycle and what a confirmed hash means |
+| [STELLAR-BENCHMARK.md](STELLAR-BENCHMARK.md) | The measured cost of the Stellar execution path: signing, hashing, the durable writes, a full execution and a reconciliation pass |
 | [AUTH.md](AUTH.md) | Unified authentication: passkeys, Login with MobileCloud, CLI device and PKCE grants, scoped sessions, refresh rotation, audit and login risk |
 | [ORIGINS.md](ORIGINS.md) | Trusted origins, relying party IDs and reverse proxies: the origin allowlist, WebAuthn RP IDs, tunnels and troubleshooting |
 | [GAP-AUDIT-2026-11.md](GAP-AUDIT-2026-11.md) | The P1–P22 gap audit and its closure status: what was fixed in code, what needs a credential, a device or a decision |
 | [SECURITY-AUDIT-2026-11.md](SECURITY-AUDIT-2026-11.md) | The security audit: 29 findings ranked P0–P9 with file-level evidence, what was checked and found sound, and the areas this pass did not cover |
+| [FULL-CODEBASE-AUDIT-2026-11.md](FULL-CODEBASE-AUDIT-2026-11.md) | The whole-repository audit of 2026-11-29: 34 findings ranked P0–P9 and PN across the control plane, the engine, the edge crates, the DNS authority, the CI, the container build and both clients, with a separate UI/UX register and the eight defects fixed in the same pass |
 | [SSO.md](SSO.md) | Custom SSO provider: OIDC discovery and PKCE, ID tokens and JWKS, SAML 2.0 IdP, SCIM 2.0 provisioning, single logout, client administration |
 | [IDENTITY-ARCHITECTURE.md](IDENTITY-ARCHITECTURE.md) | Identity-provider boundary, components, client roles and planned work |
 | [OIDC-PROVIDER.md](OIDC-PROVIDER.md) | OIDC endpoints, flows, claims, clients and consent |

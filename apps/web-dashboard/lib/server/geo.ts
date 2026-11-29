@@ -13,18 +13,21 @@ import { dataRoot } from "./db.ts";
  * File format, one record per line:
  *
  *     203.0.113.0/24,DE,52.52,13.40
- *     198.51.100.0/24,US,37.77,-122.42
+ *     198.51.100.0/24,US,37.77,-122.42,15169,Google LLC
  *
  * The first column is an IPv4 network in CIDR notation, the second an ISO
- * country code, the third and fourth the latitude and longitude. Lines that do
- * not parse are skipped, and a missing file simply means "no geography", which
- * disables the geography based risk factors instead of failing a login.
+ * country code, the third and fourth the latitude and longitude. The optional
+ * fifth and sixth columns are the ASN number and ASN organization name. Lines
+ * that do not parse are skipped, and a missing file simply means "no
+ * geography", which disables the geography based risk factors instead of
+ * failing a login.
  */
 
 export type GeoLocation = {
   country: string;
   lat: number;
   lon: number;
+  asn?: { number: number; name: string };
 };
 
 type Record = { network: number; prefix: number; geo: GeoLocation };
@@ -80,12 +83,20 @@ function load(): Record[] {
   for (const line of readFileSync(path, "utf8").split("\n")) {
     const trimmed = line.trim();
     if (!trimmed || trimmed.startsWith("#")) continue;
-    const [cidr, country, lat, lon] = trimmed.split(",").map((part) => part.trim());
+    const [cidr, country, lat, lon, asnText, asnName] = trimmed.split(",").map((part) => part.trim());
     const network = parseNetwork(cidr ?? "");
     const latitude = Number(lat);
     const longitude = Number(lon);
     if (!network || !country || !Number.isFinite(latitude) || !Number.isFinite(longitude)) continue;
-    records.push({ network: network.network, prefix: network.prefix, geo: { country: country.toUpperCase(), lat: latitude, lon: longitude } });
+    const asnNumber = asnText ? Number(asnText) : NaN;
+    const asn = Number.isInteger(asnNumber) && asnNumber >= 0
+      ? { number: asnNumber, name: asnName ?? "" }
+      : undefined;
+    records.push({
+      network: network.network,
+      prefix: network.prefix,
+      geo: { country: country.toUpperCase(), lat: latitude, lon: longitude, asn },
+    });
   }
   cached = { path, mtime, records };
   return records;
@@ -108,7 +119,10 @@ export function lookupGeo(ip: string | null | undefined): GeoLocation | null {
       continue;
     }
     const mask = (0xffffffff << (32 - record.prefix)) >>> 0;
-    if ((value & mask) !== record.network) continue;
+    // The comparison must be unsigned on both sides: JS bitwise AND returns a
+    // signed int32, and a network at or above 128.0.0.0 would never match its
+    // own stored unsigned value without the zero-fill shift.
+    if (((value & mask) >>> 0) !== record.network) continue;
     if (!best || record.prefix > best.prefix) best = record;
   }
   return best?.geo ?? null;

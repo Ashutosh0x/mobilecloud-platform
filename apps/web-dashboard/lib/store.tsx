@@ -11,16 +11,18 @@ type Billing = { plan: string; provider: null; charged: false; detail: string };
 type Capability = { name: string; state: "active" | "unavailable"; detail: string };
 type FirewallRule = { id: string; name: string; action: string; matchKey: string; matchOp: string; matchValue: string; headerName: string | null; limitCount: number | null; windowSec: number | null; enabled: number; priority: number };
 type FirewallEvent = { id: string; ruleId: string | null; ruleName?: string | null; action: string; path: string; ip: string; at: number; method?: string | null; requestId?: string | null; userAgent?: string | null; host?: string | null; ja4?: string | null };
-type TrafficRank = { value: string; count: number; country?: string };
-type TrafficBucket = { start: number; requests: number; allowed: number; denied: number; logged: number; rateLimited: number };
-type Traffic = { window: string; requests: number; allowed: number; denied: number; challenged: null; logged: number; rateLimited: number; buckets: TrafficBucket[]; topPaths: TrafficRank[]; topAgents: TrafficRank[]; topJa4: TrafficRank[]; topIps: TrafficRank[]; distributionTotals: { path: number; ip: number; user_agent: number; ja4: number }; crawlerTokens: TrafficRank[]; notes: string[] };
+type TrafficBucket = { start: number; requests: number; allowed: number; denied: number; logged: number; rateLimited: number; challenged: number };
+type TrafficFirewall = { evaluated: number; allowed: number; denied: number; logged: number; rateLimited: number; challenged: number };
+type TrafficScope = { requestsScope: string; firewallScope: string; windowStart: number; windowEnd: number; generatedAt: number; clientIpAttribution: string; ja4Source: string; asnSource: string; rateLimitDefinition: string; unrecordedScope: string };
+type TrafficRank = { value: string; count: number; country?: string | null; asn?: number | null; asnName?: string | null };
+type Traffic = { window: string; requests: number; firewall: TrafficFirewall; scope: TrafficScope; buckets: TrafficBucket[]; topPaths: TrafficRank[]; topAgents: TrafficRank[]; topJa4: TrafficRank[]; topIps: TrafficRank[]; topAsns: { asn: number | null; name: string | null; count: number }[]; distributionTotals: { path: number; ip: number; user_agent: number; ja4: number }; crawlerTokens: TrafficRank[]; notes: string[] };
 type VitalMetric = { metric: string; samples: number; p75: number | null };
 type BuildRow = { id: string; project: string; target: string; status: string; note: string; createdAt: number };
 type WorkflowRow = { id: string; name: string; createdAt: number; stepCount?: number; lastRun: { status: string; note: string; at: number } | null };
 type DriveRow = { id: string; name: string; bytes: number | null; createdAt: number };
 type Observability = { collectedAt: number; samples: number; statuses: { s2xx: number; s3xx: number; s4xx: number; s5xx: number }; p50: number | null; p95: number | null; p99: number | null; unavailable: string[] };
 type Settings = { recordPageViews: boolean };
-type Notice = { id: string; type: string; title: string; message: string; read: boolean; at: number };
+type Notice = { id: string; type: string; title: string; message: string; read: boolean; at: number; readAt?: number | null; resourceId?: string | null; metadata?: Record<string, unknown> | null; actionUrl?: string | null };
 type SessionRow = { id: string; userAgent: string; createdAt: number | null; expiresAt: number; current: boolean };
 type TokenRow = { id: string; name: string; prefix: string; createdAt: number; expiresAt: number | null; lastUsed: number | null };
 type WebhookRow = { id: string; url: string; events: string; createdAt: number };
@@ -192,7 +194,13 @@ export async function request(path: string, init?: RequestInit) {
     headers: { "content-type": "application/json", ...(csrf ? { [CSRF_HEADER]: csrf } : {}), ...(init?.headers ?? {}) },
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(typeof data.error === "string" ? data.error : `Request failed (${res.status})`);
+  if (!res.ok) {
+    const error = new Error(typeof data.error === "string" ? data.error : `Request failed (${res.status})`) as Error & { code?: string };
+    // A stable machine-readable marker some screens branch on, e.g. the
+    // email-verification gate on sign-in.
+    if (typeof data.code === "string") error.code = data.code;
+    throw error;
+  }
   return data;
 }
 

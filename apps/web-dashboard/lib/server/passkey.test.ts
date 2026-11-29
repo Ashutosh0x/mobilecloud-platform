@@ -6,7 +6,8 @@ import test from "node:test";
 import type { DatabaseSync } from "node:sqlite";
 import { openDb } from "./db.ts";
 import { createAuthenticator } from "./fixtures/webauthn.ts";
-import { beginAuthentication, beginRegistration, finishAuthentication, finishRegistration, PasskeyError, verifyAssertion } from "./passkey.ts";
+import { beginAuthentication, beginRegistration, finishAuthentication, finishRegistration, PasskeyError, renameCredential, verifyAssertion } from "./passkey.ts";
+import { identityProviders } from "./identity.ts";
 
 const RP_ID = "console.example.com";
 const ORIGIN = `https://${RP_ID}`;
@@ -28,6 +29,52 @@ function register(db: DatabaseSync, challengeB64: string, authenticator = create
 }
 
 let challenge = "";
+
+test("a passkey can be renamed by its owner and only by its owner", () => {
+  const db = freshDb();
+  const options = beginRegistration(db, CONFIG, { userId: "u1", email: "a@b.co", displayName: "A" });
+  const authenticator = createAuthenticator(RP_ID, ORIGIN);
+  const challengeB64 = (options.publicKey as Record<string, unknown>).challenge as string;
+  const { result } = registerAt(db, options.challenge_id, authenticator, challengeB64);
+  assert.equal(result.userId, "u1");
+
+  // The owner renames their own passkey.
+  assert.equal(renameCredential(db, "u1", authenticator.credentialId, "Work Laptop"), true);
+  const stored = db.prepare("SELECT device_name FROM credentials WHERE id = ?").get(authenticator.credentialId) as { device_name: string };
+  assert.equal(stored.device_name, "Work Laptop");
+
+  // Another account cannot rename someone else's credential: the id simply
+  // does not exist in that scope.
+  db.prepare(
+    "INSERT INTO users (id, email, name, password_hash, role, plan, created_at) VALUES ('u2', 'c@d.co', 'C', '!', 'member', 'community', ?)",
+  ).run(Date.now());
+  assert.equal(renameCredential(db, "u2", authenticator.credentialId, "Stolen"), false, "cross-user rename is refused");
+
+  // An empty name is not a rename.
+  assert.equal(renameCredential(db, "u1", authenticator.credentialId, "   "), false);
+  db.close();
+});
+
+test("the identity provider row reports the account's real passkey count", () => {
+  const db = freshDb();
+  // No passkeys yet: the row says so instead of claiming a missing config.
+  const before = identityProviders(db, "u1").find((entry) => entry.name === "Passkeys")!;
+  assert.equal(before.state, "active");
+  assert.match(before.detail, /No passkeys registered|0 passkeys/);
+
+  const options = beginRegistration(db, CONFIG, { userId: "u1", email: "a@b.co", displayName: "A" });
+  const authenticator = createAuthenticator(RP_ID, ORIGIN);
+  const challengeB64 = (options.publicKey as Record<string, unknown>).challenge as string;
+  registerAt(db, options.challenge_id, authenticator, challengeB64);
+  const after = identityProviders(db, "u1").find((entry) => entry.name === "Passkeys")!;
+  assert.match(after.detail, /1 passkey registered/);
+  db.close();
+});
+
+function registerAt(db: DatabaseSync, challengeId: string, authenticator: ReturnType<typeof createAuthenticator>, challengeB64: string) {
+  const result = finishRegistration(db, CONFIG, { challengeId, credential: authenticator.registration(challengeB64) });
+  return { result };
+}
 
 test("a registration ceremony stores the credential and returns its id", () => {
   const db = freshDb();

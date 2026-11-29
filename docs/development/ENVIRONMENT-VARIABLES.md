@@ -56,5 +56,12 @@ Restart the process after a change. The console reads these at startup or on the
 | `MOBILECLOUD_RELAY_ID` | tunnel relay | when the relay binary is started | code default | Not the console. |
 | `FURLPAY_ATTESTOR_KEYS` | por-attestor | when signing | empty | Directory of seed files. Secret. |
 | `NODE_ENV` | web | no | development locally | `production` changes fail-closed gates. |
+| `MOBILECLOUD_STELLAR_NETWORK` | trading-engine | no | paper | `paper` never signs. `testnet` needs the authorize flag. `mainnet` is rejected. |
+| `MOBILECLOUD_STELLAR_AUTHORIZE` | trading-engine | for testnet | unset | Must be exactly `1` before a testnet payment. Does not enable mainnet. |
+| `MOBILECLOUD_STELLAR_SECRET` | trading-engine | for a live testnet payment | unset | Testnet seed only. Never commit it, log it, or put it in the web or Android client. |
+| `MOBILECLOUD_STELLAR_DESTINATION` | trading-engine test | for the ignored live test | unset | A different funded testnet account. |
+| `MOBILECLOUD_STELLAR_DB` | trading-engine and web | no | unset | Path to the engine's `stellar_intents` database. The console reads it and does not sign. |
+| `MOBILECLOUD_STELLAR_HORIZON` | trading-engine | no | `https://horizon-testnet.stellar.org` | Override is accepted only for that host or loopback. |
+| `MOBILECLOUD_STELLAR_RECONCILE_MAX_ATTEMPTS` | trading-engine | no | `120` | How many times one intent is read back before the engine stops polling it. The intent is then `unconfirmed` — never failed, and never submitted again. |
 
 Quota caps use `MOBILECLOUD_QUOTA_<METER>` as described in the README spend-cap row. The suffix is the meter name in code, not a list invented here.

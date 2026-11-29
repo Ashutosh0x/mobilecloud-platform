@@ -655,7 +655,7 @@ function insertUser(db: DatabaseSync, body: unknown): Row {
   // client must not be able to mint an administrator or set a password.
   try {
     db.prepare(
-      "INSERT INTO users (id, email, name, password_hash, role, plan, active, created_at) VALUES (?, ?, ?, ?, 'member', 'community', ?, ?)",
+      "INSERT INTO users (id, email, name, password_hash, role, plan, active, email_verified, created_at) VALUES (?, ?, ?, ?, 'member', 'community', ?, 1, ?)",
     ).run(id, email, display, NO_PASSWORD, active ? 1 : 0, now);
   } catch (error) {
     if (isUniqueViolation(error)) throw new ScimError(409, `A user named ${email} already exists.`, "uniqueness");

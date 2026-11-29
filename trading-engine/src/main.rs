@@ -6,8 +6,11 @@
 
 use por_kernel::U256;
 use trading_engine::edge_runtime_daemon::AndroidThermalSupervisor;
-use trading_engine::risk_invariants::{evaluate_trade, RiskDecision};
 use trading_engine::soroban_circuit_breaker::{ReserveVerificationEvent, SorobanCircuitBreaker, U256Serde};
+use trading_engine::stellar_execution::{network_from_env, ExecutionNetwork};
+use trading_engine::stellar_horizon::HorizonClient;
+use trading_engine::stellar_reconciler::Reconciler;
+use trading_engine::stellar_store::StellarStore;
 
 #[cfg(feature = "solana")]
 use trading_engine::solana_arbitrage_engine::{ArbitrageEngine, PoolQuote};
@@ -21,7 +24,20 @@ async fn main() -> anyhow::Result<()> {
         )
         .init();
 
-    tracing::info!("MobileCloud edge trading daemon starting (PAPER MODE — no live capital)");
+    let network = network_from_env(
+        std::env::var("MOBILECLOUD_STELLAR_NETWORK").ok().as_deref(),
+        std::env::var("MOBILECLOUD_STELLAR_AUTHORIZE").ok().as_deref(),
+    );
+    match &network {
+        Ok(mode) => tracing::info!("Stellar execution mode is {mode:?}. Startup does not submit a transaction."),
+        Err(error) => tracing::error!("Stellar execution refused: {error}. No transaction will be submitted."),
+    }
+    if matches!(network, Ok(ExecutionNetwork::Testnet)) {
+        match HorizonClient::testnet_from_env() {
+            Ok(_) => tracing::info!("Stellar testnet Horizon is configured. Startup does not submit."),
+            Err(error) => tracing::error!("Stellar Horizon refused: {error}. No transaction will be submitted."),
+        }
+    }
 
     // 1. Hardware supervisor: thermals + bypass-charging verification.
     let supervisor = AndroidThermalSupervisor::new();
@@ -51,7 +67,55 @@ async fn main() -> anyhow::Result<()> {
     #[cfg(feature = "solana")]
     demo_arbitrage_paper_mode();
 
+    // 4. The reconciliation worker.
+    //
+    //    A submission that times out leaves the engine unsure whether the
+    //    transaction reached the network. The hash was calculated locally and
+    //    stored before the submission, so the answer is a read. This worker
+    //    performs those reads on a timer, so recovery does not need a person
+    //    to restart the application.
+    //
+    //    The worker holds a `ConfirmOnly` handle, so it has no way to sign
+    //    or submit even if a future change tried to.
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    if matches!(network, Ok(ExecutionNetwork::Testnet)) {
+        match std::env::var("MOBILECLOUD_STELLAR_DB").ok().map(std::path::PathBuf::from) {
+            Some(path) => match (StellarStore::open(&path), HorizonClient::testnet_from_env()) {
+                (Ok(store), Ok(client)) => {
+                    let mut worker = Reconciler::new(Box::new(client), store);
+                    if let Ok(raw) = std::env::var("MOBILECLOUD_STELLAR_RECONCILE_MAX_ATTEMPTS") {
+                        if let Ok(attempts) = raw.trim().parse::<u32>() {
+                            worker = worker.with_max_attempts(attempts);
+                        }
+                    }
+                    tokio::spawn(async move {
+                        worker.run(shutdown_rx).await;
+                    });
+                }
+                (Err(error), _) => {
+                    tracing::error!(%error, "the Stellar execution database could not be opened; no reconciliation will run")
+                }
+                (_, Err(error)) => {
+                    tracing::error!(%error, "the Stellar Horizon client was refused; no reconciliation will run")
+                }
+            },
+            None => tracing::warn!(
+                "MOBILECLOUD_STELLAR_DB is not set; a submission whose outcome is unknown cannot be reconciled after a restart"
+            ),
+        }
+    }
+    let shutdown_tx = shutdown_tx;
+    tokio::spawn(async move {
+        if tokio::signal::ctrl_c().await.is_ok() {
+            let _ = shutdown_tx.send(true);
+        }
+    });
+
     tracing::info!("daemon idle — connect live Geyser/CLOB feeds to enter the execution loop");
+    // The daemon stays up. The supervisor and the reconciliation worker are
+    // long-running tasks, and the process must not exit while they run.
+    tokio::signal::ctrl_c().await.ok();
+    tracing::info!("shutting down");
     Ok(())
 }
 

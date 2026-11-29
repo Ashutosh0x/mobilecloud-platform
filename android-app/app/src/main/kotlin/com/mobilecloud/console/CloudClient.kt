@@ -17,6 +17,9 @@ import javax.net.ssl.HttpsURLConnection
 /** Safe client-facing text and an optional HTTP status, never a raw server error. */
 class CloudException(message: String, val status: Int? = null) : Exception(message)
 
+/** The password verified; the account requires its second factor. Carries the pending sign-in token. */
+class TwoFactorRequired(val pendingId: String) : Exception("Two-factor authentication is required.")
+
 /** The complete credential boundary: HTTPS, one canonical host, and one port. */
 internal class ConsoleOrigin private constructor(val host: String, val port: Int) {
     val authority = (if (':' in host) "[$host]" else host) + if (port == 443) "" else ":$port"

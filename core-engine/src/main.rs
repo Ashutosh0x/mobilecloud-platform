@@ -59,6 +59,18 @@ struct PreviewProject {
     repository: String,
     branch: String,
     host: Option<String>,
+    /// Whether this project may execute its own build script.
+    ///
+    /// Building a repository runs that repository's `package.json` build
+    /// script, as the engine user, with the engine user's files, network and
+    /// credentials in reach. That is the operator's call to make, so it is
+    /// made explicitly: a project that does not set this is analysed and
+    /// fetched, but never built.
+    ///
+    /// `MOBILECLOUD_ALLOW_REPO_EXECUTION=1` turns it on for every project,
+    /// for an operator who trusts every repository they configure.
+    #[serde(default)]
+    allow_repository_execution: bool,
 }
 
 impl PreviewProject {
@@ -624,6 +636,12 @@ async fn run_build_pipeline(
     let branch = config.branch.clone();
     let fetch_branch = branch.clone();
     let url = config.clone_url();
+    // Building the repository runs that repository's own build script. It is
+    // the operator's decision, so it is made explicitly.
+    let may_execute = config.allow_repository_execution
+        || std::env::var("MOBILECLOUD_ALLOW_REPO_EXECUTION")
+            .ok()
+            .is_some_and(|value| value == "1" || value.eq_ignore_ascii_case("true"));
     let home = state.home.clone();
     let (checkout, commit) = tokio::task::spawn_blocking(move || {
         git_cloner::shallow_fetch(&home, &url, &fetch_branch, expected.as_deref())
@@ -636,6 +654,29 @@ async fn run_build_pipeline(
         "unsupported preview target: only static builds are supported"
     );
     state.log_line(project, format!("[Build] {} ({commit})", preset.name));
+    if !may_execute {
+        // The repository is analysed — its framework is detected and its
+        // commit is pinned — but its code is not run. Executing it is the
+        // operator's explicit decision.
+        state.log_line(
+            project,
+            "[Build] SKIPPED: this project may not execute its own build script. \
+             Set \"allow_repository_execution\": true for the project, or \
+             MOBILECLOUD_ALLOW_REPO_EXECUTION=1 for every project."
+                .to_string(),
+        );
+        anyhow::bail!(
+            "project '{project}' may not execute its own build script \
+             (set allow_repository_execution for the project, or \
+             MOBILECLOUD_ALLOW_REPO_EXECUTION=1)"
+        );
+    }
+    state.log_line(
+        project,
+        "[Build] WARNING: the build runs this repository's own build script as the engine user. \
+         It is not isolated from the engine's files, network or credentials."
+            .to_string(),
+    );
     bun_runner::install(state, project, source_dir, &preset).await?;
     bun_runner::build(state, project, source_dir, &preset).await?;
 
@@ -1177,6 +1218,7 @@ mod tests {
                     repository: "example/demo".into(),
                     branch: "main".into(),
                     host: Some("demo.example.test".into()),
+                    allow_repository_execution: false,
                 },
             )]),
         )

@@ -234,6 +234,9 @@ fun DevicePage(store: ConsoleStore) {
     }
 
     Spacer(Modifier.height(14.dp))
+    PasskeySetupPanel(store)
+
+    Spacer(Modifier.height(14.dp))
     CPanel(title = "Linked devices", subtitle = "Devices paired with a QR code, newest first.") {
         listError?.let { Hint(it) }
         if (devices.isEmpty() && listError == null) {
@@ -283,6 +286,9 @@ fun SettingsPage(store: ConsoleStore) {
     var device by remember { mutableStateOf("") }
 
     PageHead("Settings", "Sessions, tokens, and the identity providers this server can actually use.")
+
+    TotpSetupPanel(store)
+    Spacer(Modifier.height(12.dp))
     Spacer(Modifier.height(12.dp))
 
     CPanel(title = "Display name") {
@@ -449,3 +455,4 @@ fun SettingsPage(store: ConsoleStore) {
         }
     }
 }
+

@@ -49,6 +49,7 @@ const GROUPS = [
     { href: "/node", label: "Node console", icon: "android" },
     { href: "/team", label: "Team", icon: "users" },
     { href: "/billing", label: "Billing", icon: "card" },
+    { href: "/trading", label: "Trading", icon: "chart" },
   ] },
 ];
 
@@ -74,6 +75,17 @@ function Gate() {
       <button className="primary" type="submit">Unlock</button>
     </form>
   );
+}
+
+/** A short relative timestamp for the notification list. */
+function relativeTime(at: number): string {
+  const seconds = Math.round((Date.now() - at) / 1000);
+  if (seconds < 60) return "just now";
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) return `${minutes} min ago`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 24) return `${hours} h ago`;
+  return new Date(at).toLocaleDateString();
 }
 
 export function Shell({ children }: { children: React.ReactNode }) {
@@ -295,18 +307,56 @@ export function Shell({ children }: { children: React.ReactNode }) {
           </button>
           {notes && (
             <div className="menu">
-              <div className="sub">{unread > 0 ? `${unread} unread` : "Notifications"}</div>
-              {state.notifications.slice(0, 8).map((item) => (
-                <button key={item.id} type="button" onClick={() => {
-                  // Optimistic: mark it read now, roll back if the server rejects it.
-                  void call(`notifications/${item.id}`, { method: "PATCH" }, (s) => ({
-                    notifications: s.notifications.map((n) => (n.id === item.id ? { ...n, read: true } : n)),
-                  }));
-                }}>
-                  {item.title}{item.read ? "" : " · unread"}
-                </button>
-              ))}
+              <div className="menu-head">
+                <span className="sub">{unread > 0 ? `${unread} unread` : "All read"}</span>
+                {unread > 0 && (
+                  <button className="link-btn" type="button" onClick={() => {
+                    void call("notifications/read-all", { method: "PATCH" }, (s) => ({
+                      notifications: s.notifications.map((n) => ({ ...n, read: true, readAt: Date.now() })),
+                    }));
+                  }}>
+                    Mark all read
+                  </button>
+                )}
+              </div>
               {state.notifications.length === 0 && <p className="empty">No notifications yet.</p>}
+              {state.notifications.slice(0, 12).map((item) => (
+                <div key={item.id} className={`notice-row${item.read ? "" : " unread"}`}>
+                  <button
+                    type="button"
+                    className="notice-body"
+                    onClick={() => {
+                      if (!item.read) {
+                        void call(`notifications/${item.id}`, { method: "PATCH" }, (s) => ({
+                          notifications: s.notifications.map((n) => (n.id === item.id ? { ...n, read: true, readAt: Date.now() } : n)),
+                        }));
+                      }
+                    }}
+                  >
+                    <span className="notice-title">{item.read ? "" : <i className="ping" />}{item.title}</span>
+                    <span className="sub">{item.message}</span>
+                    <span className="sub">{relativeTime(item.at)}</span>
+                  </button>
+                  <div className="notice-actions">
+                    {item.actionUrl && (
+                      <Link href={item.actionUrl} onClick={() => setNotes(false)} aria-label="Open the related page">Open</Link>
+                    )}
+                    <button
+                      type="button"
+                      className="link-btn"
+                      aria-label={`Delete: ${item.title}`}
+                      onClick={() => {
+                        void call(`notifications/${item.id}`, { method: "DELETE" }, (s) => ({
+                          notifications: s.notifications.filter((n) => n.id !== item.id),
+                        }));
+                      }}
+                    >
+                      Delete
+                    </button>
+                  </div>
+                </div>
+              ))}
+              {state.notifications.length > 12 && <Link className="menu-link" href="/settings" onClick={() => setNotes(false)}>See everything in Settings</Link>}
             </div>
           )}
           {account && state.user && (

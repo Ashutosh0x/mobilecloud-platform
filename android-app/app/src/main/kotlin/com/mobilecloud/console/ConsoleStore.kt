@@ -347,6 +347,22 @@ class ConsoleStore(
             if (!ConsoleDiscovery.isConsole(candidate.health())) throw CloudException("The address did not identify as a supported MobileCloud API.")
             val body = JSONObject().put("email", email).put("password", password)
             val reply = candidate.request("auth/login", "POST", body.toString())
+            // Two-factor accounts answer with a pending token and no session:
+            // the UI collects the second factor, then [loginTwoFactor] completes.
+            if (reply.optBoolean("twoFactor") && reply.optString("pendingId").isNotBlank()) {
+                throw TwoFactorRequired(reply.optString("pendingId"))
+            }
+            val account = parseUserEnvelope(reply)?.takeIf { it.id.isNotBlank() } ?: invalidResponse()
+            Unit to account.id
+        }
+    }
+
+    /** Completes a two-factor sign-in: a TOTP code or a recovery code. */
+    internal suspend fun loginTwoFactor(origin: ConsoleOrigin, pendingId: String, code: String, isRecovery: Boolean) {
+        authenticate(origin) { candidate ->
+            val body = JSONObject().put("pendingId", pendingId)
+            if (isRecovery) body.put("recoveryCode", code) else body.put("code", code)
+            val reply = candidate.request("auth/totp/verify", "POST", body.toString())
             val account = parseUserEnvelope(reply)?.takeIf { it.id.isNotBlank() } ?: invalidResponse()
             Unit to account.id
         }

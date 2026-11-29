@@ -16,6 +16,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { resolveDistDir } from "./instance.mjs";
+import { normalizeNextEnv } from "./next-env.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const appRoot = join(here, "..");
@@ -33,6 +34,10 @@ console.log(`[build] output directory: ${distDir}`);
 const child = spawn(process.execPath, [nextBin, "build"], { cwd: appRoot, env, stdio: "inherit" });
 child.on("exit", (code) => {
   if (code !== 0) process.exit(code ?? 1);
+  // The build rewrote `next-env.d.ts` for this instance. Put it back.
+  if (normalizeNextEnv(appRoot)) {
+    console.log("[build] next-env.d.ts restored to the repository form");
+  }
   const buildId = join(appRoot, distDir, "BUILD_ID");
   if (!existsSync(buildId)) {
     console.error(`[build] the build reported success but ${buildId} is missing.`);

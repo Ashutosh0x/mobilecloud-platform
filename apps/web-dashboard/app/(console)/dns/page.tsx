@@ -1,3 +1,3 @@
 "use client";
-import { DnsView } from "@/components/EcosystemViews";
-export default function Page() { return <DnsView />; }
+import { DnsHubView } from "@/components/DnsHubView";
+export default function Page() { return <DnsHubView />; }

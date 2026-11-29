@@ -64,7 +64,7 @@ export function chooseEndpoint(policy: string, country: string | null, records: 
 
 export function ecosystemSnapshot(db: DatabaseSync, owner: string) {
   return {
-    authority: "Records stay in this database. This process is not an authoritative nameserver, an anycast network, or a payment rail.",
+    authority: "Records stay in this database until you publish a zone to its connected provider. This process is not an authoritative nameserver; published zones are served by the provider's own DNS.",
     zones: db.prepare("SELECT id, name, ttl, policy, created_at AS createdAt FROM dns_zones WHERE owner_id = ? ORDER BY name").all(owner),
     records: db.prepare(
       "SELECT id, zone_id AS zoneId, type, name, value, ttl, country, weight, priority FROM dns_records WHERE owner_id = ? ORDER BY name",
@@ -87,7 +87,7 @@ export function ecosystemSnapshot(db: DatabaseSync, owner: string) {
       "SELECT id, region, regulation, note, created_at AS createdAt FROM compliance_rules WHERE owner_id = ? ORDER BY created_at DESC",
     ).all(owner),
     unavailable: [
-      { name: "Public DNS", detail: "Port 53 is not served. Stored records are not delegated." },
+      { name: "Authoritative nameserver", detail: "Port 53 is not served here. Publishing goes through connected providers' DNS; see the DNS control plane." },
       { name: "BGP and ASN", detail: "This process has no routing session and no autonomous system." },
       { name: "Global CDN", detail: "Cache rules are saved. No edge cache is connected." },
       { name: "Phone mesh", detail: "A policy can be saved. No phone is serving traffic from here." },

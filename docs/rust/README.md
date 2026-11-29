@@ -6,7 +6,7 @@
 | :--- | :--- |
 | `core-engine` | Operator API and deployment listener. Binary `mobilecloud-core`. |
 | `por-kernel` | Checked fixed-point reconciliation. |
-| `trading-engine` | Paper routing. Not a funded venue. |
+| `trading-engine` | Paper by default. Testnet native XLM only when authorized. Mainnet is rejected. Not a funded venue. |
 | `contracts/por-verifier` | Soroban contract. Host tests plus `wasm32-unknown-unknown`. |
 | `tools/por-attestor` | Signer tool. Needs `FURLPAY_ATTESTOR_KEYS` to sign. |
 | `tools/por-submitter` | Testnet submitter. |

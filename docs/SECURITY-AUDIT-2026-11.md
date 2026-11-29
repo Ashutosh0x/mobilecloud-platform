@@ -1,6 +1,6 @@
 # MobileCloud — Security Audit
 
-**Later pass:** `docs/WEB-ANDROID-AUDIT-2026-11.md` is the status for the web console and the Android client. This file still describes commit `8305cee`. On published `main` (`8b769d0`) the deployment listener is still the bare fallback this report calls P0-01. The working tree adds a token check; that check is not a release until it is committed.
+**Later passes:** `docs/WEB-ANDROID-AUDIT-2026-11.md` is the register for the web console and the Android client. `docs/FULL-CODEBASE-AUDIT-2026-11.md` is the current whole-repository pass (2026-11-29) and supersedes this file where the two disagree — it records that the shield **is** mounted, that the rate-limit counters are database-backed, and that the tunnel handshake now signs its service list. This file still describes commit `8305cee`. On published `main` the deployment listener is no longer the bare fallback this report calls P0-01: it requires a project token or the operator token, and a single-project engine is anonymous only when `MOBILECLOUD_DEPLOYMENT_PUBLIC=1`.
 
 **Date:** 2026-11-28
 **Scope:** the whole repository at `8305cee` — the TypeScript control plane, the

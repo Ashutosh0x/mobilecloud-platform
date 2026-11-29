@@ -3,6 +3,7 @@ import { isIP } from "node:net";
 import type { DatabaseSync } from "node:sqlite";
 import { newId } from "./db.ts";
 import { record as recordUsage } from "./metering.ts";
+import { notify } from "./identity.ts";
 import { safeRequest, SsrfError, type ResolvedAddress, type Transport } from "./ssrf.ts";
 
 /**
@@ -130,11 +131,13 @@ export async function deliverPending(
       .get(row.webhook_id, row.owner_id) as { url: string; secret: string } | undefined;
     if (!hook) {
       finalize(db, row, "failed", null, "webhook was removed", now);
+      notifyDeliveryFailed(db, row, "the webhook was removed before delivery");
       attempts.push({ id: row.id, status: "failed", responseStatus: null, error: "webhook was removed" });
       continue;
     }
     if (!deliverableHost(hook.url)) {
       finalize(db, row, "failed", null, "target host is not allowed", now);
+      notifyDeliveryFailed(db, row, "the target host is not allowed");
       attempts.push({ id: row.id, status: "failed", responseStatus: null, error: "target host is not allowed" });
       continue;
     }
@@ -175,6 +178,7 @@ export async function deliverPending(
       // fails immediately instead of consuming the retry budget five times.
       if (error instanceof SsrfError) {
         finalize(db, row, "failed", null, message, now);
+        notifyDeliveryFailed(db, row, message);
         attempts.push({ id: row.id, status: "failed", responseStatus: null, error: message });
         continue;
       }
@@ -191,12 +195,24 @@ function finalize(db: DatabaseSync, row: DeliveryRow, status: string, responseSt
   ).run(status, responseStatus, error, now, row.id);
 }
 
+/**
+ * Tells the account a delivery has permanently failed. The dedupe key (the
+ * delivery id) makes the notification idempotent across retry passes: one
+ * failed delivery is one notification, no matter how many worker runs see it.
+ */
+function notifyDeliveryFailed(db: DatabaseSync, row: DeliveryRow, error: string): void {
+  notify(db, row.owner_id, "webhook.delivery.failed", "Webhook delivery failed",
+    `A "${row.event_type}" delivery to your webhook failed permanently: ${error.slice(0, 160)}.`,
+    { resourceId: row.id, dedupeKey: row.id, metadata: { eventType: row.event_type, error: error.slice(0, 160) } });
+}
+
 function retry(db: DatabaseSync, row: DeliveryRow, responseStatus: number | null, error: string, now: number) {
   const attempts = row.attempts + 1;
   const exhausted = attempts >= MAX_ATTEMPTS;
   db.prepare(
     "UPDATE webhook_deliveries SET status = ?, attempts = ?, response_status = ?, last_error = ?, next_attempt_at = ?, updated_at = ? WHERE id = ?",
   ).run(exhausted ? "failed" : "pending", attempts, responseStatus, error, exhausted ? now : now + backoffMs(attempts), now, row.id);
+  if (exhausted) notifyDeliveryFailed(db, row, error);
 }
 
 /** Most recent delivery attempts for the account, newest first. This is the delivery log. */

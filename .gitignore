@@ -53,6 +53,11 @@ apps/web-dashboard/data/
 .DS_Store
 Thumbs.db
 
+# JVM crash dumps — a crashed Gradle/Kotlin daemon writes these into the
+# working tree. They are build noise, never source.
+hs_err_pid*.log
+replay_pid*.log
+
 # FurlPay deployment secrets
 deploy/furlpay/.env
 deploy/furlpay/cloudflared/*.json

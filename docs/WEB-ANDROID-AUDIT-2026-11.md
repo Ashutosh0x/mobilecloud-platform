@@ -29,7 +29,7 @@ Remediation in this working tree (still uncommitted, so GitHub `main` stays Open
 - P0-01: the deployment listener requires a project token or the operator token. A single-project engine is public only when `MOBILECLOUD_DEPLOYMENT_PUBLIC=1`.
 - P1-01: preview strips `set-cookie` and `set-cookie2`.
 - P1-02: the image route canonicalises and stays under `static/`.
-- P1-03: the shield crate is still not mounted. The README badge now says the crate is not mounted.
+- P1-03: the shield crate **is** mounted — on the engine's operator API, on the deployment listener and on the relay's public listener. This line was stale until the 2026-11-29 pass; see [FULL-CODEBASE-AUDIT-2026-11.md](FULL-CODEBASE-AUDIT-2026-11.md) (F-25).
 - P1-04: Android has DNS, Regions, CDN, Fleet, FurlPay, and Compliance screens that call the same stored-record API. They do not publish DNS or enroll a phone.
 - P2-01: the web bottom bar and the Android bottom bar both name DNS. The other Network pages stay under More.
 - P2-02: web zone, record, region, cache, ledger, and compliance deletes ask before they run. Android deletes use the same confirm dialog.

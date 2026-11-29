@@ -22,9 +22,39 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let config = Config::from_env()?;
 
+    // The management API creates and deletes zones and records, so it must
+    // never be reachable without a credential from beyond this host.
+    //
+    // The default bind is loopback, and that is the only thing standing
+    // between a default configuration and an open zone-control plane. An
+    // operator who binds it to a public address gets the refusal below
+    // rather than an unauthenticated API on the internet.
+    if config.api_token.is_none() {
+        if !config.api.ip().is_loopback() {
+            return Err(format!(
+                "refusing to serve the DNS management API on {} without MC_DNS_API_TOKEN: \
+                 that API can create and delete zones and records",
+                config.api
+            )
+            .into());
+        }
+        tracing::warn!(
+            addr = %config.api,
+            "the DNS management API has no bearer token; it is reachable without a credential"
+        );
+    }
+
     let store = Arc::new(match &config.store_path {
         Some(path) => MemoryStore::open(path)?,
-        None => MemoryStore::new(),
+        None => {
+            // An authoritative server that forgets its zones answers NXDOMAIN
+            // for every name after a restart.
+            tracing::warn!(
+                "MC_DNS_STORE is not set: every zone and record is held in memory only and \
+                 will be lost when this process stops"
+            );
+            MemoryStore::new()
+        }
     });
 
     // Reuse the built-in region table but honour the configured default region.

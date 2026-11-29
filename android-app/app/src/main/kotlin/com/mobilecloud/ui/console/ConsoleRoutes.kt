@@ -9,10 +9,12 @@ import com.mobilecloud.ui.console.pages.DatabasesPage
 import com.mobilecloud.ui.console.pages.DeploymentsPage
 import com.mobilecloud.ui.console.pages.DevicePage
 import com.mobilecloud.ui.console.pages.DomainsPage
+import com.mobilecloud.ui.console.pages.ExecutionsPage
 import com.mobilecloud.ui.console.pages.FirewallPage
 import com.mobilecloud.ui.console.pages.FunctionsPage
 import com.mobilecloud.ui.console.pages.LogsPage
 import com.mobilecloud.ui.console.pages.MonitoringPage
+import com.mobilecloud.ui.console.pages.NotificationsPage
 import com.mobilecloud.ui.console.pages.CdnPage
 import com.mobilecloud.ui.console.pages.CompliancePage
 import com.mobilecloud.ui.console.pages.DnsPage
@@ -28,6 +30,7 @@ import com.mobilecloud.ui.console.pages.SpeedPage
 import com.mobilecloud.ui.console.pages.StoragePage
 import com.mobilecloud.ui.console.pages.TeamPage
 import com.mobilecloud.ui.console.pages.WorkflowsPage
+import com.mobilecloud.ui.screens.TradingScreen
 
 /** Route table — mirrors the web `app/(console)` page tree 1:1.
  *
@@ -47,6 +50,7 @@ fun ConsoleRoutes(store: ConsoleStore, route: String, onNavigate: (String) -> Un
         "/observability" -> ObservabilityPage(store)
         "/speed" -> SpeedPage(store)
         "/firewall" -> FirewallPage(store)
+        "/notifications" -> NotificationsPage(store)
         "/device" -> DevicePage(store)
         "/settings" -> SettingsPage(store)
         "/dns" -> DnsPage(store)
@@ -63,6 +67,8 @@ fun ConsoleRoutes(store: ConsoleStore, route: String, onNavigate: (String) -> Un
         "/node" -> NodeConsolePage(store, onNavigate)
         "/team" -> TeamPage(store)
         "/billing" -> BillingPage(store)
+        "/trading" -> TradingScreen()
+        "/trading/executions" -> ExecutionsPage(store)
         else -> OverviewPage(store, onNavigate)
     }
 }

@@ -2,7 +2,7 @@ import { createHash, randomBytes, scryptSync, timingSafeEqual } from "node:crypt
 import { existsSync, mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { assertRuntimeConfig } from "./config.ts";
+import { assertRuntimeConfig, WEAK_PASSWORDS } from "./config.ts";
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS users (
@@ -980,6 +980,168 @@ function migrate(db: DatabaseSync) {
       INSERT INTO control_plane_migrations (version) VALUES (15);
     `);
   }
+  // v16 adds self-service registration: an email-verified flag and the
+  // one-time codes the verification and password-reset flows rely on. The
+  // column defaults to verified — unverified is the exceptional state that
+  // only the registration endpoint creates, explicitly — so accounts made
+  // by operator provisioning (bootstrap, SCIM) and by any other INSERT path
+  // stay usable without an email round trip they can no longer perform.
+  if (!db.prepare("SELECT 1 FROM control_plane_migrations WHERE version = 16").get()) {
+    addColumns(db, "users", { email_verified: "INTEGER NOT NULL DEFAULT 1" });
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS email_otps (
+        id          TEXT    PRIMARY KEY,
+        email       TEXT    NOT NULL,
+        user_id     TEXT    REFERENCES users(id),
+        purpose     TEXT    NOT NULL,                 -- verify_email | reset_password
+        code_hash   TEXT    NOT NULL,                 -- "<salt>:<sha256(salt:code)>"
+        attempts    INTEGER NOT NULL DEFAULT 0,
+        created_at  INTEGER NOT NULL,
+        expires_at  INTEGER NOT NULL,
+        resend_at   INTEGER NOT NULL,                 -- earliest moment a new code may be issued
+        consumed_at INTEGER                             -- set when used, expired, or superseded
+      );
+      CREATE INDEX IF NOT EXISTS idx_email_otps_email_purpose ON email_otps (email, purpose, consumed_at);
+      INSERT INTO control_plane_migrations (version) VALUES (16);
+    `);
+  }
+  // v17 turns the DNS module into a control plane over a real provider. A
+  // provider connection stores sealed registrar credentials; zones learn
+  // which connection and DNS configuration they belong to; records carry a
+  // publication state that only a verified provider write can move; and every
+  // provider-touching change is appended to a local change history.
+  if (!db.prepare("SELECT 1 FROM control_plane_migrations WHERE version = 17").get()) {
+    addColumns(db, "dns_zones", {
+      // dns_type: basicdns | premiumdns | freedns | thirdparty | custom | unknown
+      provider_connection_id: "TEXT",
+      dns_type: "TEXT NOT NULL DEFAULT 'unknown'",
+      nameservers: "TEXT",                          // JSON array of observed NS hostnames
+      last_sync_at: "INTEGER",
+      last_publish_at: "INTEGER",
+    });
+    addColumns(db, "dns_records", {
+      // origin: local | imported | recommended
+      origin: "TEXT NOT NULL DEFAULT 'local'",
+      // publish_state: local | pending | published | failed | unsupported | mismatch
+      publish_state: "TEXT NOT NULL DEFAULT 'local'",
+      provider_host_id: "TEXT",
+      published_at: "INTEGER",
+      last_error: "TEXT",
+      updated_at: "INTEGER NOT NULL DEFAULT 0",
+    });
+    db.prepare("UPDATE dns_records SET updated_at = created_at WHERE updated_at = 0").run();
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS dns_provider_connections (
+        id                TEXT    PRIMARY KEY,
+        owner_id          TEXT    NOT NULL,
+        provider          TEXT    NOT NULL,               -- registry provider id
+        label             TEXT    NOT NULL,
+        credentials_sealed TEXT   NOT NULL,               -- AES-256-GCM sealed JSON credential set
+        sandbox           INTEGER NOT NULL DEFAULT 1,
+        created_at        INTEGER NOT NULL,
+        last_checked_at   INTEGER,
+        last_error        TEXT
+      );
+      CREATE TABLE IF NOT EXISTS dns_change_events (
+        id        TEXT    PRIMARY KEY,
+        owner_id  TEXT    NOT NULL,
+        zone_id   TEXT    NOT NULL,
+        record_id TEXT,
+        action    TEXT    NOT NULL,                   -- import | publish | verify | deploy
+        detail    TEXT    NOT NULL,                   -- JSON; never contains credentials
+        at        INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_dns_change_events_zone ON dns_change_events (owner_id, zone_id, at);
+      INSERT INTO control_plane_migrations (version) VALUES (17);
+    `);
+  }
+  // v18 makes analytics honest about enforcement and attribution:
+  //   - firewall_events.enforced records whether a matched rule actually
+  //     altered the response (deny/challenge/always for allow+log), so
+  //     "rate limited" counts real 429s instead of rule matches;
+  //   - requests.ip_source records HOW a client address was attributed
+  //     (trusted-proxy ingress) or that it was not attributed at all.
+  // Pre-migration rate_limit rows cannot be reconstructed, so they keep the
+  // default; deny, challenge, allow and log rows were always enforced.
+  if (!db.prepare("SELECT 1 FROM control_plane_migrations WHERE version = 18").get()) {
+    addColumns(db, "firewall_events", { enforced: "INTEGER NOT NULL DEFAULT 1" });
+    addColumns(db, "requests", { ip_source: "TEXT" });
+    db.exec(`
+      CREATE INDEX IF NOT EXISTS idx_firewall_events_owner_action_at
+        ON firewall_events (owner_id, action, at);
+      INSERT INTO control_plane_migrations (version) VALUES (18);
+    `);
+  }
+  // v19 adds RFC 6238 two-factor authentication: one enrollment per account
+  // (secret sealed with the application master key, never plaintext), its
+  // last-accepted time-step for replay prevention, hashed single-use recovery
+  // codes, and the short-lived pending state a password login lands in until
+  // the second factor is verified.
+  if (!db.prepare("SELECT 1 FROM control_plane_migrations WHERE version = 19").get()) {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS totp_enrollments (
+        id               TEXT    PRIMARY KEY,
+        user_id          TEXT    NOT NULL UNIQUE,
+        secret_sealed    TEXT    NOT NULL,              -- AES-256-GCM sealed base32 secret
+        label            TEXT,                          -- optional authenticator label
+        enabled          INTEGER NOT NULL DEFAULT 0,    -- 0 = pending enrollment, 1 = confirmed
+        created_at       INTEGER NOT NULL,
+        confirmed_at     INTEGER,
+        last_verified_at INTEGER,
+        last_step        INTEGER                          -- replay prevention: last accepted step
+      );
+      CREATE TABLE IF NOT EXISTS recovery_codes (
+        id         TEXT    PRIMARY KEY,
+        user_id    TEXT    NOT NULL,
+        code_hash  TEXT    NOT NULL,                    -- sha256 of the raw code
+        created_at INTEGER NOT NULL,
+        used_at    INTEGER
+      );
+      CREATE INDEX IF NOT EXISTS idx_recovery_codes_user ON recovery_codes (user_id, used_at);
+      CREATE TABLE IF NOT EXISTS pending_2fa (
+        token_hash TEXT    PRIMARY KEY,                -- sha256 of the pending token
+        user_id    TEXT    NOT NULL,
+        created_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        attempts   INTEGER NOT NULL DEFAULT 0
+      );
+      INSERT INTO control_plane_migrations (version) VALUES (19);
+    `);
+  }
+  // v20 turns notifications into a complete user-facing event feed on top of
+  // the audit trail: a read timestamp, the related resource, safe metadata,
+  // an optional action link, and a dedupe key so a retried delivery or a
+  // repeated event processing pass cannot create a second copy. Preferences
+  // gate the OPTIONAL categories only — security notifications are mandatory
+  // and have no toggle to hide behind.
+  if (!db.prepare("SELECT 1 FROM control_plane_migrations WHERE version = 20").get()) {
+    addColumns(db, "notifications", {
+      read_at: "INTEGER",
+      resource_id: "TEXT",
+      metadata: "TEXT",
+      action_url: "TEXT",
+      dedupe_key: "TEXT",
+    });
+    db.prepare("UPDATE notifications SET read_at = at WHERE read = 1 AND read_at IS NULL").run();
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS notification_preferences (
+        user_id    TEXT    PRIMARY KEY,
+        sessions   INTEGER NOT NULL DEFAULT 1,
+        passkeys   INTEGER NOT NULL DEFAULT 1,
+        twofactor  INTEGER NOT NULL DEFAULT 1,
+        tokens     INTEGER NOT NULL DEFAULT 1,
+        webhooks   INTEGER NOT NULL DEFAULT 1,
+        system     INTEGER NOT NULL DEFAULT 1,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_notifications_owner_at ON notifications (owner_id, at);
+      CREATE INDEX IF NOT EXISTS idx_notifications_owner_read ON notifications (owner_id, read);
+      CREATE INDEX IF NOT EXISTS idx_notifications_owner_type ON notifications (owner_id, type);
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_notifications_dedupe
+        ON notifications (owner_id, dedupe_key) WHERE dedupe_key IS NOT NULL;
+      INSERT INTO control_plane_migrations (version) VALUES (20);
+    `);
+  }
 }
 
 /** Adds a column only when the table does not already have it. */
@@ -1100,9 +1262,9 @@ function ensureOperator(db: DatabaseSync) {  const password = process.env.MOBILE
   }
   const reset = db.prepare("SELECT id FROM users WHERE email = ? AND password_hash = 'reset-required'").get(email) as { id: string } | undefined;
   if (reset) {
-    db.prepare("UPDATE users SET password_hash = ? WHERE id = ?").run(hashPassword(password), reset.id);
+    db.prepare("UPDATE users SET password_hash = ?, email_verified = 1 WHERE id = ?").run(hashPassword(password), reset.id);
   } else if (!db.prepare("SELECT 1 FROM users LIMIT 1").get()) {
-    db.prepare("INSERT INTO users (id, email, name, password_hash, role, plan, created_at) VALUES (?, ?, 'Owner', ?, 'owner', 'community', ?)")
+    db.prepare("INSERT INTO users (id, email, name, password_hash, role, plan, email_verified, created_at) VALUES (?, ?, 'Owner', ?, 'owner', 'community', 1, ?)")
       .run(newId(), email, hashPassword(password), Date.now());
   }
 }
@@ -1121,6 +1283,20 @@ export function hashPassword(password: string): string {
 
 export function isRetiredPassword(password: string): boolean {
   return tokenHash(password) === "477b79e5e6c6faff2f40c818304100c8e4d235cb0f2ba9551ce8cc79359227dc";
+}
+
+/**
+ * The rule every self-service password must satisfy, used identically by
+ * registration and by password reset. Returns the user-facing problem, or
+ * null when the password is acceptable. Operator provisioning keeps its own
+ * production-time checks in config.ts; this is the rule the API enforces.
+ */
+export function passwordProblem(password: string): string | null {
+  if (password.length < 12) return "Use at least 12 characters";
+  if (password.length > 256) return "Use at most 256 characters";
+  if (!/[a-zA-Z]/.test(password) || !/\d/.test(password)) return "Include at least one letter and one number";
+  if (WEAK_PASSWORDS.has(password.toLowerCase())) return "That password is too common";
+  return null;
 }
 
 export function verifyPassword(password: string, stored: string): boolean {

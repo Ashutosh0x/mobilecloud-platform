@@ -13,6 +13,11 @@ import { haversineKm, lookupGeo, type GeoLocation } from "./geo.ts";
 
 export type AuthEventType =
   | "auth.register"
+  | "auth.email.verification_sent"
+  | "auth.email.verified"
+  | "auth.email.verification_failed"
+  | "auth.password.reset_requested"
+  | "auth.password.reset"
   | "auth.login.passkey"
   | "auth.login.password"
   | "auth.login.qr_approved"
@@ -27,6 +32,7 @@ export type AuthEventType =
   | "auth.token.refreshed"
   | "auth.token.reuse_detected"
   | "auth.credential.created"
+  | "auth.credential.renamed"
   | "auth.credential.deleted"
   | "auth.suspicious.new_location"
   | "auth.suspicious.new_device"

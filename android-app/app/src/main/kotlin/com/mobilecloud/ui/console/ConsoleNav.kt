@@ -12,6 +12,7 @@ import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.MonitorHeart
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.RocketLaunch
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Settings
@@ -56,7 +57,8 @@ val ConsoleGroups: List<NavGroup> = listOf(
     NavGroup(
         "Security",
         listOf(
-            NavItem("/firewall", "Firewall", Icons.Filled.Shield),
+            NavItem("/notifications", "Notifications", Icons.Filled.Notifications),
+                        NavItem("/firewall", "Firewall", Icons.Filled.Shield),
             NavItem("/device", "Link device", Icons.Filled.Security),
             NavItem("/settings", "Settings", Icons.Filled.Settings),
         ),
@@ -84,6 +86,8 @@ val ConsoleGroups: List<NavGroup> = listOf(
             NavItem("/node", "Node console", Icons.Filled.Smartphone),
             NavItem("/team", "Team", Icons.Filled.Group),
             NavItem("/billing", "Billing", Icons.Filled.CreditCard),
+            NavItem("/trading", "Trading", Icons.AutoMirrored.Filled.ShowChart),
+            NavItem("/trading/executions", "Executions", Icons.AutoMirrored.Filled.ShowChart),
         ),
     ),
 )

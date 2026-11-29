@@ -2,6 +2,7 @@
 
 import { FormEvent, useEffect, useState } from "react";
 import { request, useCloud } from "@/lib/store";
+import { Select } from "@/components/Select";
 
 type Snapshot = {
   authority: string;
@@ -94,12 +95,17 @@ export function DnsView() {
       <header className="page-head"><div><h2>DNS</h2><p>{data.authority}</p></div></header>
       <form className="form-row" onSubmit={(e) => { e.preventDefault(); void submit("dns/zones", { name, policy, ttl: 300 }, "Zone stored. It was not published."); setName(""); }}>
         <input aria-label="Zone name" placeholder="example.com" value={name} onChange={(e) => setName(e.target.value)} required />
-        <select aria-label="Routing policy" value={policy} onChange={(e) => setPolicy(e.target.value)}>
-          <option value="geolocation">Geolocation</option>
-          <option value="latency">Latency, after a probe</option>
-          <option value="weighted">Highest weight</option>
-          <option value="failover">Failover priority</option>
-        </select>
+        <Select
+          ariaLabel="Routing policy"
+          value={policy}
+          options={[
+            { value: "geolocation", label: "Geolocation" },
+            { value: "latency", label: "Latency, after a probe", hint: "Needs a completed health probe" },
+            { value: "weighted", label: "Highest weight" },
+            { value: "failover", label: "Failover priority" },
+          ]}
+          onValueChange={setPolicy}
+        />
         <button className="primary" type="submit">Save zone</button>
       </form>
       <article className="panel">
@@ -111,16 +117,23 @@ export function DnsView() {
         ))}
         {data.zones.length === 0 && <p className="empty">No zones yet.</p>}
       </article>
-      <form className="panel" onSubmit={(e) => { e.preventDefault(); void submit("dns/records", { zoneId, type, name: recordName, value, country }, "Record stored. It was not published."); setValue(""); }}>
+      <form className="panel" onSubmit={(e) => { e.preventDefault(); if (!zoneId) return; void submit("dns/records", { zoneId, type, name: recordName, value, country }, "Record stored. It was not published."); setValue(""); }}>
         <h3>Record</h3>
         <div className="form-row">
-          <select aria-label="Zone" value={zoneId} onChange={(e) => setZoneId(e.target.value)} required>
-            <option value="">Zone</option>
-            {data.zones.map((zone) => <option key={zone.id} value={zone.id}>{zone.name}</option>)}
-          </select>
-          <select aria-label="Type" value={type} onChange={(e) => setType(e.target.value)}>
-            {["A", "AAAA", "CNAME", "TXT", "MX", "NS"].map((item) => <option key={item}>{item}</option>)}
-          </select>
+          <Select
+            ariaLabel="Zone"
+            value={zoneId}
+            placeholder="Zone"
+            required
+            options={data.zones.map((zone) => ({ value: zone.id, label: zone.name }))}
+            onValueChange={setZoneId}
+          />
+          <Select
+            ariaLabel="Type"
+            value={type}
+            options={["A", "AAAA", "CNAME", "TXT", "MX", "NS"].map((item) => ({ value: item, label: item }))}
+            onValueChange={setType}
+          />
           <input aria-label="Record name" value={recordName} onChange={(e) => setRecordName(e.target.value)} required />
           <input aria-label="Record value" placeholder="Value" value={value} onChange={(e) => setValue(e.target.value)} required />
           <input aria-label="Country" placeholder="IN" value={country} onChange={(e) => setCountry(e.target.value)} maxLength={2} />
@@ -192,9 +205,12 @@ export function RegionsView() {
           <input aria-label="Region id" placeholder="in-mum-1" value={regionId} onChange={(e) => setRegionId(e.target.value)} required />
           <input aria-label="Region name" placeholder="Mumbai" value={name} onChange={(e) => setName(e.target.value)} required />
           <input aria-label="Country" placeholder="IN" value={country} onChange={(e) => setCountry(e.target.value)} maxLength={2} required />
-          <select aria-label="Continent" value={continent} onChange={(e) => setContinent(e.target.value)}>
-            {["AF", "AN", "AS", "EU", "NA", "OC", "SA"].map((item) => <option key={item}>{item}</option>)}
-          </select>
+          <Select
+            ariaLabel="Continent"
+            value={continent}
+            options={["AF", "AN", "AS", "EU", "NA", "OC", "SA"].map((item) => ({ value: item, label: item }))}
+            onValueChange={setContinent}
+          />
           <input aria-label="Address" placeholder="192.0.2.10" value={address} onChange={(e) => setAddress(e.target.value)} required />
           <input aria-label="Health URL" placeholder="https://example.com/health" value={healthUrl} onChange={(e) => setHealthUrl(e.target.value)} />
           <input aria-label="Sovereignty" placeholder="DPDP" value={sovereignty} onChange={(e) => setSovereignty(e.target.value)} />
@@ -294,10 +310,12 @@ export function FurlPayView() {
         {data.ledger.totals.map((total) => <div key={total.currency} className="list-row"><div><div className="name">{total.amount} {total.currency}</div><div className="sub">Recorded sum · not settled</div></div></div>)}
       </article>
       <form className="form-row" onSubmit={(e) => { e.preventDefault(); void submit("ledger", { direction, amount, currency, memo }, "Entry recorded. Nothing was settled."); setAmount(""); setMemo(""); }}>
-        <select aria-label="Direction" value={direction} onChange={(e) => setDirection(e.target.value)}>
-          <option value="in">In</option>
-          <option value="out">Out</option>
-        </select>
+        <Select
+          ariaLabel="Direction"
+          value={direction}
+          options={[{ value: "in", label: "In" }, { value: "out", label: "Out" }]}
+          onValueChange={setDirection}
+        />
         <input aria-label="Amount" placeholder="10.00" value={amount} onChange={(e) => setAmount(e.target.value)} required />
         <input aria-label="Currency" value={currency} onChange={(e) => setCurrency(e.target.value)} required />
         <input aria-label="Memo" placeholder="Memo" value={memo} onChange={(e) => setMemo(e.target.value)} required />

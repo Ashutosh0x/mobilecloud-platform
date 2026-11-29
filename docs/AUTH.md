@@ -155,13 +155,70 @@ POST /api/oauth/token  { grant_type: "refresh_token", refresh_token, client_id }
 `revoked = 1` for every token in the family. Access tokens are hashed and
 time-limited; a rotated pair is written in one transaction.
 
+### 2.7 Self-service registration and password recovery
+
+Registration creates an **unverified** account — the only path that does — and
+emails a six-digit code to prove the address. Sign-in is refused with
+`403 { code: "email_unverified" }` until the code lands. Recovery reuses the
+same code machinery for password reset.
+
+```
+POST /api/auth/register             { name, email, password, confirm }
+  → 201 { user, verification: { sent, expires_in_ms, resend_after_ms } }
+
+POST /api/auth/verify-email         { email, code }
+  → 200 { verified: true }
+
+POST /api/auth/resend-verification  { email }
+  → 200 { sent, expires_in_ms, resend_after_ms }   (uniform, even for unknown addresses)
+
+POST /api/auth/forgot-password      { email }
+  → 200 { sent, expires_in_ms }                    (uniform, even for unknown addresses)
+
+POST /api/auth/verify-reset-otp     { email, code }
+  → 200 { valid: true }                            (pre-check; the code stays live)
+
+POST /api/auth/reset-password       { email, code, password, confirm }
+  → 200 { reset: true }
+```
+
+Rules the endpoints enforce (machinery in `lib/server/otp.ts`, mail in
+`lib/server/email.ts`):
+
+* Codes are six unbiased digits; only a per-row salted SHA-256 is stored, never
+  the code, and the code never appears in a response or a log line.
+* A code expires after ten minutes, works once, and burns after five wrong
+  entries (`429`). Issuing a new code invalidates every live one for the same
+  address and purpose, and a sixty-second cooldown keeps the endpoint from
+  becoming a mail bomber.
+* Verification and reset requests are throttled per address like every other
+  auth operation.
+* Registration and recovery fail closed: without `MOBILECLOUD_SMTP_URL` the
+  endpoints answer `503` with the configuration problem instead of pretending
+  a code was sent, and a delivery failure after generation burns the code and
+  answers `502`.
+* `forgot-password` and `resend-verification` answer identically for known and
+  unknown addresses; mail only leaves for a live, active account.
+* A successful reset changes the hash, marks the address verified (the mailbox
+  was just proven), and evicts every session and refresh token on the account
+  in one transaction. The reset code itself is consumed by the reset, so it
+  cannot be replayed.
+* Accounts provisioned by an operator (bootstrap or SCIM) are born verified;
+  self-registration is the only source of unverified accounts.
+
 ---
 
 ## 3. HTTP surface
 
 | Method and path | Session | CSRF | Notes |
 | :--- | :--- | :--- | :--- |
-| `POST /api/auth/login` | — | — | Email and password; same generic failure message for wrong email and wrong password. |
+| `POST /api/auth/login` | — | — | Email and password; same generic failure message for wrong email and wrong password. Refuses unverified accounts with `403 { code: "email_unverified" }`. |
+| `POST /api/auth/register` | — | — | Self-service registration; see §2.7. Refuses without SMTP configuration. |
+| `POST /api/auth/verify-email` | — | — | Consumes a registration code and marks the address verified. |
+| `POST /api/auth/resend-verification` | — | — | Uniform answer; mails only to an active, unverified account, inside the resend cooldown. |
+| `POST /api/auth/forgot-password` | — | — | Uniform answer; mails a reset code only to a live account. |
+| `POST /api/auth/verify-reset-otp` | — | — | Pre-checks a reset code without spending it; wrong entries still burn attempts. |
+| `POST /api/auth/reset-password` | — | — | Consumes the code, sets the new hash, marks the address verified, revokes every session and refresh token. |
 | `POST /api/auth/logout` | cookie or bearer | cookie | Deletes the session, revokes the token's refresh chain, and revokes a device-bound credential. |
 | `GET /api/auth/me` | optional | — | `{ user, csrfToken, token }`; `user` is `null` when anonymous. |
 | `GET /api/auth/sessions` | yes | — | Every credential of the account: browser/phone sessions (`kind: "session"`) and unattached CLI/API tokens (`kind: "token"`), with `clientType`, device, IP and `current`. |
@@ -189,7 +246,11 @@ Pages:
 
 | Route | Purpose |
 | :--- | :--- |
-| `/login` | Password fallback and "Login with MobileCloud" QR. |
+| `/login` | Password fallback and "Login with MobileCloud" QR; links to registration and recovery. |
+| `/register` | Self-service account creation (name, email, password, confirm). |
+| `/verify-email` | Six-digit code entry for both flows, with resend countdown and change-email links. |
+| `/forgot-password` | Password recovery entry; sends the reset code. |
+| `/reset-password` | New password form after a verified reset code. |
 | `/activate` | Device-code approval for the CLI. |
 | `/authorize` | PKCE consent screen. |
 | `/device` | QR pairing of a new phone (the reverse direction: browser shows, phone links). |
@@ -325,6 +386,8 @@ These are **not** implemented and must not be described as such:
 | :--- | :--- |
 | `MOBILECLOUD_PUBLIC_ORIGIN` | Canonical HTTPS origin. Passkey RP id and origin derive from it; production refuses to start an origin-dependent flow without it. |
 | `MOBILECLOUD_BOOTSTRAP_EMAIL` / `MOBILECLOUD_BOOTSTRAP_PASSWORD` | Local operator provisioning only; no remote signup. |
+| `MOBILECLOUD_SMTP_URL` | The SMTP server registration and recovery mail go through: `smtp://user:pass@host:587` (STARTTLS) or `smtps://user:pass@host:465` (implicit TLS). Loopback hosts may stay plaintext when the server offers no STARTTLS. Without it the register and recovery endpoints answer `503`. |
+| `MOBILECLOUD_SMTP_FROM` | Envelope and `From` address for outbound mail; defaults to the SMTP username when it is an address, else `no-reply@<host>`. |
 | `MOBILECLOUD_SESSION_TTL_ANDROID` / `_WEB` / `_CLI` / `_API` | Session lifetime in milliseconds. |
 | `MOBILECLOUD_GEOIP` | Path to the GeoIP CSV. |
 | `MOBILECLOUD_CONFIG_DIR` | CLI credential directory. |
@@ -335,8 +398,9 @@ These are **not** implemented and must not be described as such:
 ## 9. Tests
 
 ```bash
-cd apps/web-dashboard && npm test     # includes auth.test.ts, oauth.test.ts,
-                                      # passkey.test.ts, qrlogin.test.ts, audit.test.ts
+cd apps/web-dashboard && npm test     # includes auth.test.ts, auth-email.test.ts,
+                                      # oauth.test.ts, passkey.test.ts, qrlogin.test.ts,
+                                      # audit.test.ts
 cargo test -p mobilecloud-cli         # PKCE vector, UTC formatting, credential file
 ```
 

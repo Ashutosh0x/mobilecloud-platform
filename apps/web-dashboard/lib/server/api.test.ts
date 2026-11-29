@@ -223,8 +223,17 @@ test("firewall validates JA4 and supports the ordered rule lifecycle", async () 
   const rule = await request("firewall", "POST", { name: "ja4", action: "deny", matchKey: "ja4", matchOp: "equals", matchValue: digest }, auth);
   assert.equal(rule.status, 201);
   const probe = (ja4: string) => request("team", "POST", { name: "", email: "" }, { ...auth, "x-ja4-fingerprint": ja4 });
-  assert.equal((await probe(digest)).status, 403);
-  assert.equal((await probe("not-a-digest")).status, 400);
+  // Untrusted mode: a client-supplied fingerprint is ignored. The route's own
+  // validation (400 for the empty payload) proves no JA4 rule blocked it.
+  assert.equal((await probe(digest)).status, 400);
+  // Trusted mode: the ingress-set digest is observed and the deny rule fires.
+  process.env.MOBILECLOUD_TRUST_PROXY = "1";
+  try {
+    assert.equal((await probe(digest)).status, 403);
+    assert.equal((await probe("not-a-digest")).status, 400);
+  } finally {
+    delete process.env.MOBILECLOUD_TRUST_PROXY;
+  }
 
   const invalidCidr = await request("firewall", "POST", {
     name: "invalid network",

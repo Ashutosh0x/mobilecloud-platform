@@ -18,6 +18,11 @@ pub mod edge_runtime_daemon;
 pub mod jupiter_swap_api;
 pub mod risk_invariants;
 pub mod soroban_circuit_breaker;
+pub mod stellar_execution;
+pub mod stellar_horizon;
+pub mod stellar_reconciler;
+pub mod stellar_signer;
+pub mod stellar_store;
 
 // Solana wire-format module requires `--features solana` (see Cargo.toml).
 #[cfg(feature = "solana")]

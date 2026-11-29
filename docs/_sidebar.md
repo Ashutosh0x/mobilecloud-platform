@@ -40,6 +40,7 @@
   * [FurlPay](FURLPAY-INTEGRATION.md)
   * [Domains](DOMAINS.md)
   * [Chain health](CHAINS.md)
+  * [Stellar execution](STELLAR-EXECUTION.md)
 
 * **Operations and security**
   * [Operations](operations/README.md)
