@@ -84,12 +84,29 @@ pub async fn deployment_auth(
     };
 
     // The shield: blocklist, per-IP rate limit, WAF. The public face of a
-    // project gets the same protection as the operator API.
+    // project gets the same protection as the operator API. The WAF reads the
+    // body as well as the head; the deployment listener serves static
+    // artifacts, so a body larger than the limit is not legitimate traffic.
     let peer = parts
         .extensions
         .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
         .map(|info| info.0);
-    match mobilecloud_shield::middleware::evaluate(&parts, peer, crate::shield_state()) {
+    let body_bytes = match axum::body::to_bytes(body, crate::DEPLOYMENT_BODY_LIMIT).await {
+        Ok(bytes) => bytes,
+        Err(_) => {
+            return (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "request body is too large",
+            )
+                .into_response();
+        }
+    };
+    match mobilecloud_shield::middleware::evaluate(
+        &parts,
+        peer,
+        crate::shield_state(),
+        Some(&body_bytes),
+    ) {
         crate::ShieldVerdict::Allow => {}
         crate::ShieldVerdict::Blocked { reason } => {
             tracing::warn!(%reason, "shield: blocked by the blocklist");
@@ -144,7 +161,12 @@ pub async fn deployment_auth(
             .into_response();
     }
 
-    let mut response = next.run(Request::from_parts(parts, body)).await;
+    let mut response = next
+        .run(Request::from_parts(
+            parts,
+            axum::body::Body::from(body_bytes),
+        ))
+        .await;
     response.headers_mut().insert(
         header::CACHE_CONTROL,
         header::HeaderValue::from_static("no-store"),

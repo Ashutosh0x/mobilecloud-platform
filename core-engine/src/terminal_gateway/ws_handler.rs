@@ -35,7 +35,7 @@ use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use sha2::Digest;
 
-use crate::terminal_gateway::pty_session::PtySession;
+use crate::terminal_gateway::pty_session::{take_session_slot, PtySession};
 use crate::AppState;
 
 /// Browser tickets are valid for a single handshake and die quickly.
@@ -390,12 +390,29 @@ pub async fn ws_terminal_handler(
     if browser {
         tracing::info!("browser CloudShell handshake accepted");
     }
+
+    // A shell session is a tmux server plus a shell process tree. The engine
+    // bounds how many it runs at once; the permit is held for the life of
+    // the session.
+    let Some(slot) = take_session_slot() else {
+        tracing::warn!("refusing a shell session: the engine is at its session ceiling");
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            "too many shell sessions",
+        )
+            .into_response();
+    };
+
     upgrade
-        .on_upgrade(move |socket| handle_terminal_session(socket, state))
+        .on_upgrade(move |socket| handle_terminal_session(socket, state, slot))
         .into_response()
 }
 
-async fn handle_terminal_session(socket: WebSocket, state: Arc<AppState>) {
+async fn handle_terminal_session(
+    socket: WebSocket,
+    state: Arc<AppState>,
+    _slot: tokio::sync::OwnedSemaphorePermit,
+) {
     let (mut ws_sender, mut ws_receiver) = socket.split();
 
     // 1. Allocate the PTY session (persistent tmux shell).

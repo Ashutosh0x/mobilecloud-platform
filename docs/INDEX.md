@@ -88,6 +88,7 @@ on testnet on 2026-11-21 — including live rejections of six attack classes.
 | [IMPLEMENTATION_ROADMAP.md](IMPLEMENTATION_ROADMAP.md) | The 12-phase engineering program with per-phase status, acceptance criteria, and the architecture decision record |
 | [SECURITY_THREAT_MODEL.md](SECURITY_THREAT_MODEL.md) | Platform-plane assets, trust boundaries, threat table with control status, and the adversarial test plan |
 | [PRODUCTION_READINESS.md](PRODUCTION_READINESS.md) | What is deployable today, secrets posture, health/backup/DR gaps, and the pre-launch checklist |
+| [OPERATIONAL-READINESS-2026-11.md](OPERATIONAL-READINESS-2026-11.md) | The operational-readiness milestone: repository audit summary, the security-hardening and chain-monitoring changes, tests and results, and Milestones A–E |
 
 ## Engineering specs (internal)
 

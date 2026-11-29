@@ -14,7 +14,6 @@
 //!    pipeline keeps EXIF/JPEG-XL/AVIF codecs out of the daemon's address
 //!    space and its instruction budget tiny.
 
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use axum::http::{header, HeaderValue, StatusCode};
@@ -63,13 +62,15 @@ impl ImagesManifest {
             .nth(1)
             .and_then(|rest| rest.split('/').next())
             .unwrap_or_default();
-        let mut allowed: HashSet<&str> = HashSet::new();
-        allowed.insert("localhost");
-        allowed.insert("127.0.0.1");
-        self.domains.iter().for_each(|d| {
-            allowed.insert(d.as_str());
-        });
-        allowed.contains(host)
+        // The allowlist is exactly the domains the deployment declared.
+        //
+        // Loopback hosts used to be inserted into every manifest, which made a
+        // loopback source pass the policy whatever the deployment had
+        // declared — and it would become an SSRF pivot into the engine's own
+        // listeners the moment the remote-fetch branch is implemented.
+        self.domains
+            .iter()
+            .any(|domain| domain.eq_ignore_ascii_case(host))
     }
 
     pub fn allows_width(&self, width: u32) -> bool {
@@ -314,6 +315,24 @@ mod tests {
         assert!(!manifest.allows_source("https://evil.example.net/img.png"));
         assert!(manifest.allows_width(640));
         assert!(!manifest.allows_width(999));
+    }
+
+    #[test]
+    fn a_loopback_source_is_not_allowed_by_default() {
+        // Loopback used to be inserted into every manifest's allowlist, so a
+        // loopback source passed the policy whatever the deployment declared.
+        let manifest = ImagesManifest {
+            domains: vec!["cdn.example.com".into()],
+            ..Default::default()
+        };
+        assert!(!manifest.allows_source("http://127.0.0.1:3001/api/v1/secrets"));
+        assert!(!manifest.allows_source("http://localhost:3001/api/v1/secrets"));
+        assert!(!manifest.allows_source("http://[::1]:3001/"));
+        // And a deployment that declares nothing allows no remote source.
+        let empty = ImagesManifest::default();
+        assert!(!empty.allows_source("https://cdn.example.com/img.png"));
+        // A relative, in-deployment URL is still allowed.
+        assert!(empty.allows_source("/local/asset.png"));
     }
 
     #[test]

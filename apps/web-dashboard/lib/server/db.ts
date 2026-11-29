@@ -962,6 +962,24 @@ function migrate(db: DatabaseSync) {
       INSERT INTO control_plane_migrations (version) VALUES (14);
     `);
   }
+  // Chain-health observations. One row per probe run, per chain. The control
+  // plane records only what it measured: the probe id, the moment, the status
+  // and the round-trip latency (NULL when nothing answered). Availability and
+  // status transitions are derived from these rows, never assumed.
+  if (!db.prepare("SELECT 1 FROM control_plane_migrations WHERE version = 15").get()) {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS chain_probe_observations (
+        id          TEXT    PRIMARY KEY,
+        probe_id    TEXT    NOT NULL,
+        status      TEXT    NOT NULL,
+        latency_ms  INTEGER,
+        at          INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_chain_probe_observations_probe_at
+        ON chain_probe_observations (probe_id, at);
+      INSERT INTO control_plane_migrations (version) VALUES (15);
+    `);
+  }
 }
 
 /** Adds a column only when the table does not already have it. */

@@ -16,7 +16,7 @@
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use portable_pty::{CommandBuilder, NativePtySystem, PtySize, PtySystem};
 use tokio::sync::mpsc;
@@ -25,6 +25,38 @@ pub const DEFAULT_ROWS: u16 = 24;
 pub const DEFAULT_COLS: u16 = 80;
 pub const TMUX_SESSION: &str = "mobilecloud-session";
 pub const SCROLLBACK_LIMIT: u32 = 10_000;
+
+/// The default number of shell sessions the engine runs at once.
+///
+/// A shell session is a tmux server plus a shell process tree. Builds and
+/// deployments are bounded by semaphores; terminal sessions were not, so a
+/// credential holder could open as many concurrent shells as they liked.
+pub const DEFAULT_MAX_SHELL_SESSIONS: usize = 8;
+
+/// The ceiling on concurrent shell sessions.
+fn max_shell_sessions() -> usize {
+    std::env::var("MOBILECLOUD_MAX_SHELL_SESSIONS")
+        .ok()
+        .and_then(|raw| raw.trim().parse::<usize>().ok())
+        .filter(|value| *value > 0)
+        .unwrap_or(DEFAULT_MAX_SHELL_SESSIONS)
+}
+
+/// The semaphore that bounds concurrent shell sessions.
+fn session_slots() -> &'static Arc<tokio::sync::Semaphore> {
+    static SLOTS: OnceLock<Arc<tokio::sync::Semaphore>> = OnceLock::new();
+    SLOTS.get_or_init(|| Arc::new(tokio::sync::Semaphore::new(max_shell_sessions())))
+}
+
+/// Take a slot for a shell session.
+///
+/// The permit is held for as long as the session lives — dropping it frees
+/// the slot. `None` means the engine is already running the maximum number
+/// of shell sessions, and the caller should refuse the session rather than
+/// start another one.
+pub fn take_session_slot() -> Option<tokio::sync::OwnedSemaphorePermit> {
+    session_slots().clone().try_acquire_owned().ok()
+}
 
 /// Sync control half of a live session (safe to share across tasks).
 ///

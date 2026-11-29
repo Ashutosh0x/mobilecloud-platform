@@ -52,4 +52,5 @@
   * [Security audit at 8305cee](SECURITY-AUDIT-2026-11.md)
   * [Feature report](FEATURE-REPORT.md)
   * [Feature status](FEATURE-STATUS.md)
+  * [Operational readiness](OPERATIONAL-READINESS-2026-11.md)
   * [Document index](INDEX.md)

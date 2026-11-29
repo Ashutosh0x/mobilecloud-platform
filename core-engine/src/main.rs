@@ -37,6 +37,19 @@ use builder::{
 
 type HmacSha256 = Hmac<Sha256>;
 
+/// The largest request body the operator API's shield inspects.
+///
+/// The router applies the same 16 KiB limit to the body itself, so this is
+/// the same number twice: once as the transport limit, once as the size the
+/// WAF scans.
+const OPERATOR_BODY_LIMIT: usize = 16 * 1024;
+
+/// The largest request body the deployment listener's shield inspects.
+///
+/// The deployment listener serves static artifacts, so a body larger than
+/// this is not legitimate traffic.
+const DEPLOYMENT_BODY_LIMIT: usize = 1024 * 1024;
+
 /// Each engine is a single operator trust domain, not a shared tenant backend.
 /// E.g. MOBILECLOUD_PREVIEW_PROJECTS='{"demo":{"repository":"owner/repo","branch":"main"}}'.
 /// The optional exact `host` enables serving that project on the deployment listener.
@@ -334,12 +347,31 @@ async fn operator_auth(
     // The shield: blocklist, per-IP rate limit, WAF. The same three checks
     // the edge shield crate performs, applied here so the operator API is
     // actually protected.
+    //
+    // The WAF reads the body as well as the head — a JSON control message
+    // carries the same injection payloads a query string does. The operator
+    // router caps the body at 16 KiB, and the shield scans at most that much.
     let (parts, body) = request.into_parts();
     let peer = parts
         .extensions
         .get::<axum::extract::ConnectInfo<SocketAddr>>()
         .map(|info| info.0);
-    match mobilecloud_shield::middleware::evaluate(&parts, peer, shield_state()) {
+    let body_bytes = match axum::body::to_bytes(body, OPERATOR_BODY_LIMIT).await {
+        Ok(bytes) => bytes,
+        Err(_) => {
+            return (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "request body is too large",
+            )
+                .into_response();
+        }
+    };
+    match mobilecloud_shield::middleware::evaluate(
+        &parts,
+        peer,
+        shield_state(),
+        Some(&body_bytes),
+    ) {
         mobilecloud_shield::middleware::Verdict::Allow => {}
         mobilecloud_shield::middleware::Verdict::Blocked { reason } => {
             warn!(%reason, "shield: blocked by the blocklist");
@@ -362,7 +394,12 @@ async fn operator_auth(
         }
     }
 
-    let mut response = next.run(axum::extract::Request::from_parts(parts, body)).await;
+    let mut response = next
+        .run(axum::extract::Request::from_parts(
+            parts,
+            axum::body::Body::from(body_bytes),
+        ))
+        .await;
     response.headers_mut().insert(
         header::CACHE_CONTROL,
         header::HeaderValue::from_static("no-store"),

@@ -10,6 +10,17 @@
 //! first boot); authorized client keys live in `<home>/ssh/authorized_keys`
 //! (one `ssh-ed25519 AAAA…` line each), managed from the Android app.
 //!
+//! The authorized-keys file is re-read on every authentication attempt, so a
+//! key that is removed from it stops working at once rather than at the next
+//! restart of the daemon.
+//!
+//! ## Concurrency
+//!
+//! The number of shell sessions the daemon runs at once is bounded — by the
+//! WebSocket terminal as well as by SSH — so a credential holder cannot open
+//! unbounded concurrent shells. The ceiling is
+//! `MOBILECLOUD_MAX_SHELL_SESSIONS` (default 8).
+//!
 //! ## Bind interface
 //!
 //! Loopback is the default. Set `MOBILECLOUD_SSH_HOST` to a LAN/VPN address
@@ -28,7 +39,7 @@ use russh::server::{Auth, Handler, Msg, Server as _, Session};
 use russh::{Channel, ChannelId, Pty};
 use russh_keys::key::{KeyPair, PublicKey as RusshPublicKey};
 
-use crate::terminal_gateway::pty_session::{PtyControl, PtySession};
+use crate::terminal_gateway::pty_session::{take_session_slot, PtyControl, PtySession};
 use crate::AppState;
 
 pub const SSH_PORT: u16 = 2222;
@@ -38,15 +49,20 @@ struct MobileCloudSshHandler {
     state: Option<Arc<AppState>>,
     /// Active PTY control for this connection (set once a session channel opens).
     pty: Option<Arc<PtyControl>>,
-    /// Raw Ed25519 public key bytes permitted to connect.
-    authorized_keys: Vec<Vec<u8>>,
+    /// Where the authorized keys live.
+    ///
+    /// The file is re-read on every authentication attempt, so a key that is
+    /// revoked takes effect at once instead of at the next restart. The
+    /// module doc says the keys are "managed from the Android app", and a
+    /// management path that only takes effect on reboot is not management.
+    authorized_keys_path: PathBuf,
 }
 
 impl MobileCloudSshHandler {
     fn key_is_authorized(&self, public_key: &RusshPublicKey) -> bool {
+        let authorized = load_authorized_keys(&self.authorized_keys_path);
         match public_key {
-            RusshPublicKey::Ed25519(verifying_key) => self
-                .authorized_keys
+            RusshPublicKey::Ed25519(verifying_key) => authorized
                 .iter()
                 .any(|k| k.as_slice() == verifying_key.as_bytes()),
             _ => false, // Ed25519 only — RSA/EC client keys are refused
@@ -90,6 +106,12 @@ impl Handler for MobileCloudSshHandler {
         if self.pty.is_some() {
             return Ok(false);
         }
+        // The engine bounds how many shell sessions run at once, and the
+        // permit is held for the life of the session.
+        let Some(slot) = take_session_slot() else {
+            tracing::warn!("refusing an SSH shell session: the engine is at its session ceiling");
+            return Ok(false);
+        };
         // Allocate the PTY and spawn the persistent tmux shell.
         match PtySession::spawn(&state.engine_bin, &state.home) {
             Ok(handle) => {
@@ -99,6 +121,7 @@ impl Handler for MobileCloudSshHandler {
                     let mut rx = handle.output_rx;
                     // Keep the process handle alive until the pump ends.
                     let _child = handle.child;
+                    let _slot = slot;
                     let channel = channel;
                     while let Some(bytes) = rx.recv().await {
                         if channel.data(&bytes[..]).await.is_err() {
@@ -193,7 +216,8 @@ impl Handler for MobileCloudSshHandler {
 /// Server bootstrap: hands each connection a fresh handler with shared state.
 struct MobileCloudSshServer {
     state: Arc<AppState>,
-    authorized_keys: Vec<Vec<u8>>,
+    /// Where the authorized keys live — re-read per authentication attempt.
+    authorized_keys_path: PathBuf,
 }
 
 #[async_trait::async_trait]
@@ -204,7 +228,7 @@ impl russh::server::Server for MobileCloudSshServer {
         MobileCloudSshHandler {
             state: Some(self.state.clone()),
             pty: None,
-            authorized_keys: self.authorized_keys.clone(),
+            authorized_keys_path: self.authorized_keys_path.clone(),
         }
     }
 }
@@ -281,7 +305,11 @@ pub async fn run(state: Arc<AppState>) -> anyhow::Result<()> {
     });
 
     // Authorized client keys (Ed25519 only; passwords disabled).
-    let authorized_keys = load_authorized_keys(&ssh_dir.join("authorized_keys"));
+    //
+    // The file is re-read on every authentication attempt, so this read is
+    // only for the bind check below — not for what a connection may do.
+    let authorized_keys_path = ssh_dir.join("authorized_keys");
+    let authorized_keys = load_authorized_keys(&authorized_keys_path);
 
     let bind = bind_addr().await?;
     if !bind.ip().is_loopback() && authorized_keys.is_empty() {
@@ -306,7 +334,7 @@ pub async fn run(state: Arc<AppState>) -> anyhow::Result<()> {
 
     let mut server = MobileCloudSshServer {
         state,
-        authorized_keys,
+        authorized_keys_path,
     };
 
     let listener = tokio::net::TcpListener::bind(bind).await?;
@@ -328,7 +356,7 @@ fn restrict_permissions(path: &Path, mode: u32) {
 ///
 /// Uses `ssh_key::PublicKey` for base64 decoding, then extracts the raw
 /// 32-byte Ed25519 key material.
-fn load_authorized_keys(path: &PathBuf) -> Vec<Vec<u8>> {
+fn load_authorized_keys(path: &Path) -> Vec<Vec<u8>> {
     let mut out = Vec::new();
     let Ok(raw) = std::fs::read_to_string(path) else {
         return out; // empty list → every connection rejected until provisioned
@@ -374,6 +402,30 @@ mod tests {
         std::fs::write(&path, body).unwrap();
         let parsed = load_authorized_keys(&path);
         assert_eq!(parsed, vec![ed.to_vec()]);
+    }
+
+    #[test]
+    fn a_revoked_key_stops_being_authorized() {
+        // The keys are re-read per authentication attempt, so removing a key
+        // takes effect without waiting for a restart.
+        let mut ed = [0u8; 32];
+        ed[0] = 9;
+        let line = ssh_key::PublicKey::from(ssh_key::public::Ed25519PublicKey(ed))
+            .to_openssh()
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("authorized_keys");
+
+        std::fs::write(&path, format!("{}\n", line.trim())).unwrap();
+        assert_eq!(load_authorized_keys(&path), vec![ed.to_vec()]);
+
+        // The key is revoked: the file no longer lists it.
+        std::fs::write(&path, "# every key has been revoked\n").unwrap();
+        assert!(load_authorized_keys(&path).is_empty());
+
+        // And a key that was never there is not accepted either.
+        std::fs::remove_file(&path).unwrap();
+        assert!(load_authorized_keys(&path).is_empty());
     }
 
     #[tokio::test]

@@ -12,7 +12,10 @@
 //!   header, and proxies the request/response bidirectionally.
 
 use crate::mux::WebSocketAdapter;
-use crate::protocol::{AuthToken, ControlMessage, TunnelHandshake};
+use crate::protocol::{
+    valid_service_name, AuthToken, ControlMessage, ServiceMapping, TunnelHandshake,
+    HANDSHAKE_PROTOCOL,
+};
 
 use anyhow::{Context as _, Result};
 use bytes::Bytes;
@@ -24,7 +27,7 @@ use hyper::body::Incoming;
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Request, Response, StatusCode};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -40,6 +43,34 @@ const HANDSHAKE_MAX_AGE_SECS: u64 = 300;
 const MAX_REQUEST_BODY_BYTES: usize = 8 * 1024 * 1024;
 /// The largest response body the public listener will buffer.
 const MAX_RESPONSE_BODY_BYTES: usize = 16 * 1024 * 1024;
+
+/// The default number of public requests the relay serves at the same time.
+///
+/// The public listener needs no credential, so the number of requests in
+/// flight is the number of buffers an unauthenticated client can make the
+/// relay hold. Without a ceiling, a few thousand connections each with a
+/// multi-megabyte body exhausts the relay's memory.
+const DEFAULT_MAX_CONCURRENT_REQUESTS: usize = 64;
+
+/// The ceiling on public requests in flight.
+fn max_concurrent_requests() -> usize {
+    std::env::var("MOBILECLOUD_RELAY_MAX_CONCURRENT_REQUESTS")
+        .ok()
+        .and_then(|raw| raw.trim().parse::<usize>().ok())
+        .filter(|value| *value > 0)
+        .unwrap_or(DEFAULT_MAX_CONCURRENT_REQUESTS)
+}
+
+/// The semaphore that bounds the public listener's concurrent requests.
+fn request_slots() -> &'static Arc<tokio::sync::Semaphore> {
+    use std::sync::OnceLock;
+    static SLOTS: OnceLock<Arc<tokio::sync::Semaphore>> = OnceLock::new();
+    SLOTS.get_or_init(|| {
+        let limit = max_concurrent_requests();
+        info!(limit, "public listener request ceiling");
+        Arc::new(tokio::sync::Semaphore::new(limit))
+    })
+}
 
 // ───────────────────── replay cache ──────────────────────────────
 
@@ -87,6 +118,31 @@ impl ReplayCache {
 fn validate_nonce(nonce: &str) -> anyhow::Result<()> {
     if nonce.trim().is_empty() {
         anyhow::bail!("handshake rejected: missing anti-replay nonce");
+    }
+    Ok(())
+}
+
+/// Check the service list a handshake claims.
+///
+/// Every name becomes a public hostname under the relay's domain, so a name
+/// must look like a hostname label. The names must also be unique: two
+/// entries with the same name would make the signed list and the registry
+/// disagree about which port the name points at.
+fn validate_services(services: &[ServiceMapping]) -> anyhow::Result<()> {
+    let mut seen: HashSet<&str> = HashSet::new();
+    for service in services {
+        if !valid_service_name(&service.name) {
+            anyhow::bail!(
+                "handshake rejected: '{}' is not a valid service name",
+                service.name
+            );
+        }
+        if !seen.insert(service.name.as_str()) {
+            anyhow::bail!(
+                "handshake rejected: duplicate service name '{}'",
+                service.name
+            );
+        }
     }
     Ok(())
 }
@@ -347,6 +403,25 @@ async fn handle_tunnel_connection(
         anyhow::bail!(err_msg);
     }
 
+    // 3a. The protocol version.
+    //
+    // Version 1 signed the client's identity but not the service list, and
+    // the relay creates public routing entries from that list. A version 1
+    // handshake is therefore refused rather than accepted with a weaker
+    // promise than the client believes it has.
+    if handshake.protocol < HANDSHAKE_PROTOCOL {
+        let err_msg = format!(
+            "handshake rejected: protocol version {} is not supported (this relay requires {})",
+            handshake.protocol, HANDSHAKE_PROTOCOL
+        );
+        warn!(%err_msg, "unsupported handshake protocol");
+        let ctl = ControlMessage::Error(err_msg.clone());
+        let _ = ws_write
+            .send(Message::Text(serde_json::to_string(&ctl).unwrap().into()))
+            .await;
+        anyhow::bail!(err_msg);
+    }
+
     // 3b. The handshake is bound to the relay it was made for. A handshake
     // captured from another relay would otherwise replay here: this relay's
     // replay cache has never seen the nonce.
@@ -363,7 +438,21 @@ async fn handle_tunnel_connection(
         anyhow::bail!(err_msg);
     }
 
+    // 3c. The service list has to be well formed before it is trusted: the
+    // names become public hostnames, and a duplicate would make the signed
+    // list and the registry disagree about which port a name points at.
+    if let Err(e) = validate_services(&handshake.services) {
+        let ctl = ControlMessage::Error(e.to_string());
+        let _ = ws_write
+            .send(Message::Text(serde_json::to_string(&ctl).unwrap().into()))
+            .await;
+        return Err(e);
+    }
+
     // 4. Verify Ed25519 signature against authorized keys
+    //
+    // The signature covers the service list as well as the client's
+    // identity, so an edited list cannot be registered.
     let mut verified = false;
     let mut owner = String::new();
     for key in authorized_keys {
@@ -373,6 +462,7 @@ async fn handle_tunnel_connection(
             handshake.timestamp,
             &handshake.nonce,
             &handshake.relay_id,
+            &handshake.services,
             &handshake.signature,
         )
         .is_ok()
@@ -555,22 +645,36 @@ async fn listen_public(config: RelayConfig, registry: ServiceRegistry) -> Result
 ///
 /// 1. Extract the service name from the `Host` header.
 /// 2. Look up the yamux `Control` in the registry.
-/// 3. Open a yamux substream to the client.
-/// 4. Write the service name header + raw HTTP request.
-/// 5. Read the response from the substream and return it.
+/// 3. Read and inspect the request body.
+/// 4. Open a yamux substream to the client.
+/// 5. Write the service name header + raw HTTP request.
+/// 6. Read the response from the substream and return it.
 async fn handle_public_request(
     req: Request<Incoming>,
     peer_addr: SocketAddr,
     domain: &str,
     registry: &ServiceRegistry,
 ) -> Result<Response<Full<Bytes>>, hyper::Error> {
-    // The shield's checks: blocklist, per-IP rate limit, WAF.
+    // A ceiling on requests in flight. The public listener needs no
+    // credential, so this is what bounds how much memory an unauthenticated
+    // client can make the relay hold at once.
+    let Ok(_slot) = request_slots().try_acquire() else {
+        warn!(%peer_addr, "public listener is at its request ceiling");
+        return Ok(error_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "the relay is busy",
+        ));
+    };
+
+    // The shield's checks: blocklist, per-IP rate limit, WAF. The head is
+    // inspected here; the body is inspected in the second phase, once it has
+    // been read.
     let (parts, body) = req.into_parts();
     let peer = parts
         .extensions
         .get::<mobilecloud_shield::middleware::ConnectInfo<std::net::SocketAddr>>()
         .map(|info| info.0);
-    match mobilecloud_shield::middleware::evaluate(&parts, peer, shield_state()) {
+    match mobilecloud_shield::middleware::evaluate(&parts, peer, shield_state(), None) {
         mobilecloud_shield::middleware::Verdict::Allow => {}
         mobilecloud_shield::middleware::Verdict::Blocked { reason } => {
             warn!(%reason, "shield: blocked by the blocklist");
@@ -594,10 +698,9 @@ async fn handle_public_request(
             ));
         }
     }
-    let req = hyper::Request::from_parts(parts, body);
 
-    let host = req
-        .headers()
+    let host = parts
+        .headers
         .get(hyper::header::HOST)
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
@@ -614,8 +717,8 @@ async fn handle_public_request(
         %peer_addr,
         %host,
         service = %service_name,
-        method = %req.method(),
-        uri = %req.uri(),
+        method = %parts.method,
+        uri = %parts.uri,
         "routing public request"
     );
 
@@ -631,58 +734,7 @@ async fn handle_public_request(
         }
     };
 
-    // Open a yamux substream to the tunnel client
-    let mut stream = match control.open_stream().await {
-        Ok(s) => s,
-        Err(e) => {
-            error!(service = %service_name, %e, "failed to open yamux stream");
-            return Ok(error_response(
-                StatusCode::BAD_GATEWAY,
-                "failed to reach backend service",
-            ));
-        }
-    };
-
-    // Write the service name header so the client knows which local port to use
-    let header = format!("{}\n", service_name);
-    if let Err(e) = stream.write_all(header.as_bytes()).await {
-        error!(%e, "failed to write service header to yamux stream");
-        return Ok(error_response(
-            StatusCode::BAD_GATEWAY,
-            "tunnel write error",
-        ));
-    }
-
-    // Serialize and write the HTTP request line + headers
-    let (parts, body) = req.into_parts();
-
-    let request_line = format!(
-        "{} {} HTTP/1.1\r\n",
-        parts.method,
-        parts.uri.path_and_query().map(|pq| pq.as_str()).unwrap_or("/")
-    );
-
-    if let Err(e) = stream.write_all(request_line.as_bytes()).await {
-        error!(%e, "failed to write request line");
-        return Ok(error_response(StatusCode::BAD_GATEWAY, "tunnel write error"));
-    }
-
-    // Write headers
-    for (name, value) in parts.headers.iter() {
-        let header_line = format!("{}: {}\r\n", name.as_str(), value.to_str().unwrap_or(""));
-        if let Err(e) = stream.write_all(header_line.as_bytes()).await {
-            error!(%e, "failed to write header");
-            return Ok(error_response(StatusCode::BAD_GATEWAY, "tunnel write error"));
-        }
-    }
-
-    // End of headers
-    if let Err(e) = stream.write_all(b"\r\n").await {
-        error!(%e, "failed to write header terminator");
-        return Ok(error_response(StatusCode::BAD_GATEWAY, "tunnel write error"));
-    }
-
-    // Write body (collect from Incoming), bounded.
+    // Read the body before anything is forwarded.
     //
     // The public listener needs no credential, so an unbounded body is a
     // memory-exhaustion lever: the body is read frame by frame and refused
@@ -713,6 +765,85 @@ async fn handle_public_request(
             request_body.extend_from_slice(&data);
         }
     }
+
+    // The WAF's second phase: the body, which the head inspection never saw.
+    // The blocklist and the rate limiter are not consulted again — this is
+    // the same request, and charging the limiter twice would punish the
+    // client for one request.
+    match mobilecloud_shield::middleware::evaluate_body(&parts, &request_body, shield_state()) {
+        mobilecloud_shield::middleware::Verdict::Allow => {}
+        mobilecloud_shield::middleware::Verdict::WafBlocked {
+            rule_id,
+            description,
+        } => {
+            warn!(%rule_id, %description, "shield: blocked by the WAF (body)");
+            return Ok(error_response(
+                StatusCode::FORBIDDEN,
+                "blocked by the web application firewall",
+            ));
+        }
+        mobilecloud_shield::middleware::Verdict::Blocked { reason } => {
+            warn!(%reason, "shield: blocked by the blocklist");
+            return Ok(error_response(StatusCode::FORBIDDEN, "blocked"));
+        }
+        mobilecloud_shield::middleware::Verdict::RateLimited { retry_after_secs } => {
+            warn!(retry_after_secs, "shield: rate limit exceeded");
+            return Ok(error_response(
+                StatusCode::TOO_MANY_REQUESTS,
+                "too many requests",
+            ));
+        }
+    }
+
+    // Open a yamux substream to the tunnel client
+    let mut stream = match control.open_stream().await {
+        Ok(s) => s,
+        Err(e) => {
+            error!(service = %service_name, %e, "failed to open yamux stream");
+            return Ok(error_response(
+                StatusCode::BAD_GATEWAY,
+                "failed to reach backend service",
+            ));
+        }
+    };
+
+    // Write the service name header so the client knows which local port to use
+    let header = format!("{}\n", service_name);
+    if let Err(e) = stream.write_all(header.as_bytes()).await {
+        error!(%e, "failed to write service header to yamux stream");
+        return Ok(error_response(
+            StatusCode::BAD_GATEWAY,
+            "tunnel write error",
+        ));
+    }
+
+    // Serialize and write the HTTP request line + headers
+    let request_line = format!(
+        "{} {} HTTP/1.1\r\n",
+        parts.method,
+        parts.uri.path_and_query().map(|pq| pq.as_str()).unwrap_or("/")
+    );
+
+    if let Err(e) = stream.write_all(request_line.as_bytes()).await {
+        error!(%e, "failed to write request line");
+        return Ok(error_response(StatusCode::BAD_GATEWAY, "tunnel write error"));
+    }
+
+    // Write headers
+    for (name, value) in parts.headers.iter() {
+        let header_line = format!("{}: {}\r\n", name.as_str(), value.to_str().unwrap_or(""));
+        if let Err(e) = stream.write_all(header_line.as_bytes()).await {
+            error!(%e, "failed to write header");
+            return Ok(error_response(StatusCode::BAD_GATEWAY, "tunnel write error"));
+        }
+    }
+
+    // End of headers
+    if let Err(e) = stream.write_all(b"\r\n").await {
+        error!(%e, "failed to write header terminator");
+        return Ok(error_response(StatusCode::BAD_GATEWAY, "tunnel write error"));
+    }
+
     if !request_body.is_empty() {
         if let Err(e) = stream.write_all(&request_body).await {
             error!(%e, "failed to write request body");
@@ -971,5 +1102,35 @@ mod tests {
         assert!(validate_nonce("").is_err());
         assert!(validate_nonce("   ").is_err());
         assert!(validate_nonce("deadbeef").is_ok());
+    }
+
+    #[test]
+    fn the_service_list_must_be_well_formed() {
+        let good = vec![ServiceMapping {
+            name: "console".into(),
+            local_port: 3000,
+        }];
+        assert!(validate_services(&good).is_ok());
+
+        // A name that is not a hostname label would become a public hostname.
+        let bad_name = vec![ServiceMapping {
+            name: "Console Service".into(),
+            local_port: 3000,
+        }];
+        assert!(validate_services(&bad_name).is_err());
+
+        // Two entries with the same name would make the signed list and the
+        // registry disagree about the port.
+        let duplicate = vec![
+            ServiceMapping {
+                name: "console".into(),
+                local_port: 3000,
+            },
+            ServiceMapping {
+                name: "console".into(),
+                local_port: 4000,
+            },
+        ];
+        assert!(validate_services(&duplicate).is_err());
     }
 }

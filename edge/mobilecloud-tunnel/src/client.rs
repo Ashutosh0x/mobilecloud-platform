@@ -5,7 +5,7 @@
 //! local TCP ports.
 
 use crate::mux::{TunnelMux, WebSocketAdapter, YamuxMode};
-use crate::protocol::{AuthToken, ControlMessage, ServiceMapping, TunnelHandshake};
+use crate::protocol::{AuthToken, ControlMessage, ServiceMapping, TunnelHandshake, HANDSHAKE_PROTOCOL};
 
 use ed25519_dalek::SigningKey;
 use futures_util::{SinkExt, StreamExt};
@@ -137,12 +137,17 @@ impl TunnelClient {
         // Fresh random anti-replay nonce for this handshake.
         let nonce = generate_nonce();
 
+        // The service list is inside the signed message: the relay turns
+        // these names into public routing entries, so a signature that
+        // covered only the client's identity would let anyone on the path
+        // rewrite the list and redirect public traffic.
         let signature = AuthToken::sign(
             &self.config.signing_key,
             &self.config.client_id,
             timestamp,
             &nonce,
             &self.config.relay_id,
+            &services,
         );
 
         let handshake = TunnelHandshake {
@@ -152,6 +157,7 @@ impl TunnelClient {
             signature,
             nonce,
             relay_id: self.config.relay_id.clone(),
+            protocol: HANDSHAKE_PROTOCOL,
         };
 
         let handshake_json = serde_json::to_string(&handshake)?;

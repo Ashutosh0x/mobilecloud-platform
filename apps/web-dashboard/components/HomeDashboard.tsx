@@ -46,9 +46,9 @@ export function HomeDashboard() {
     }
   }, []);
 
-  const loadBlockchainHealth = useCallback(async () => {
+  const loadBlockchainHealth = useCallback(async (force = false) => {
     try {
-      setBlockchainHealth(await request("blockchain/latency") as BlockchainHealthReport);
+      setBlockchainHealth(await request(`blockchain/latency${force ? "?force=1" : ""}`) as BlockchainHealthReport);
       setBlockchainProbeError(false);
     } catch {
       setBlockchainProbeError(true);
@@ -110,7 +110,7 @@ export function HomeDashboard() {
       <BlockchainLatencyPanel
         report={blockchainHealth}
         probeError={blockchainProbeError}
-        onRefresh={() => void loadBlockchainHealth()}
+        onRefresh={() => void loadBlockchainHealth(true)}
       />
       <GlobalOperations
         health={health}
@@ -383,6 +383,17 @@ type RegionEndpoint = {
 
 type EcosystemSnapshot = { pops: RegionEndpoint[] };
 
+type ProbeHistory = {
+  windowMinutes: number;
+  samples: number;
+  healthy: number;
+  degraded: number;
+  down: number;
+  availabilityPct: number | null;
+  transitions: number;
+  consecutiveFailures: number;
+};
+
 type BlockchainProbe = {
   id: "stellar" | "xrpl";
   name: string;
@@ -396,12 +407,19 @@ type BlockchainProbe = {
   checkedAt: number;
   detail: string;
   readings: { label: string; value: string }[];
+  history?: ProbeHistory;
 };
+
+type ChainAlert = { probeId: string; name: string; level: "warning" | "critical"; reason: string };
 
 type BlockchainHealthReport = {
   checkedAt: number;
   origin: "control_plane";
+  source: "probe" | "cache";
+  measuredFrom: string;
+  windowMinutes: number;
   probes: BlockchainProbe[];
+  alerts: ChainAlert[];
 };
 
 function BlockchainLatencyPanel({
@@ -421,7 +439,7 @@ function BlockchainLatencyPanel({
       <div className="panel-head">
         <div>
           <h3>Chain health</h3>
-          <p className="sub">Stellar + XRP Ledger mainnet · read-only probes measured from this control-plane host · refreshes every 20s</p>
+          <p className="sub">Stellar + XRP Ledger mainnet · read-only probes measured from {report ? report.measuredFrom : "this control-plane host"} · refreshes every 20s</p>
         </div>
         <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
           <Link href="/chains">View chains</Link>
@@ -430,6 +448,11 @@ function BlockchainLatencyPanel({
       </div>
       <p className="sub">Network request latency only; it does not measure transaction inclusion, consensus, or settlement. These are not regional PoP measurements.</p>
       {probeError && <p className="notice">The latest probe request failed. Showing the most recent observations, if available.</p>}
+      {report && report.alerts.length > 0 && (
+        <p className="notice">
+          {report.alerts.map((alert) => `${alert.name}: ${alert.reason}`).join(" ")}
+        </p>
+      )}
       {!report ? (
         <p className="empty">Waiting for the first live RPC probe.</p>
       ) : (
@@ -469,6 +492,13 @@ function BlockchainLatencyPanel({
                   </table>
                 )}
                 <div className="sub">{probe.detail}</div>
+                {probe.history && (
+                  <div className="sub">
+                    {probe.history.availabilityPct == null
+                      ? "No samples recorded yet"
+                      : `${probe.history.availabilityPct}% available over the last ${probe.history.windowMinutes} min (${probe.history.healthy}/${probe.history.samples} healthy)`}
+                  </div>
+                )}
                 <div className="sub">{probe.endpoint} · <ClientTime ts={probe.checkedAt} /></div>
               </article>
             );

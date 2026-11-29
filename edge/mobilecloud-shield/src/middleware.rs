@@ -14,6 +14,19 @@
 //!    header)
 //! 4. **WAF** inspection → `403 Forbidden`
 //! 5. If all checks pass → forward to the inner service.
+//!
+//! # Inspecting the body
+//!
+//! The WAF has rules that read the request body, and a body rule that can
+//! never fire is a rule that protects nothing. The three production call
+//! sites — the engine's operator API, the engine's deployment listener and the
+//! tunnel relay's public listener — therefore pass the body they have already
+//! bounded into [`evaluate`], and the relay calls [`evaluate_body`] for the
+//! second phase in which it holds the body.
+//!
+//! The [`ShieldService`] tower adapter cannot do this: it would have to
+//! replace the body with the bytes it read, and the inner service's body type
+//! is fixed by the router it wraps. It inspects the request head.
 
 use std::collections::HashSet;
 use std::future::Future;
@@ -247,7 +260,15 @@ pub enum Verdict {
 /// This is the same decision the tower service makes, exposed so that a
 /// server whose response type is fixed — axum's router, for instance — can
 /// apply the shield without changing the type it returns.
-pub fn evaluate(parts: &http::request::Parts, peer: Option<SocketAddr>, state: &ShieldState) -> Verdict {
+///
+/// `body` is the request body, when the caller has already bounded it. The
+/// WAF scans at most [`crate::waf::MAX_INSPECTED_BODY_BYTES`] of it.
+pub fn evaluate(
+    parts: &http::request::Parts,
+    peer: Option<SocketAddr>,
+    state: &ShieldState,
+    body: Option<&[u8]>,
+) -> Verdict {
     let ip = extract_client_ip(&parts.headers, peer, &state.trusted_proxies);
 
     if let Some(reason) = state.blocklist.is_blocked(&ip) {
@@ -262,7 +283,29 @@ pub fn evaluate(parts: &http::request::Parts, peer: Option<SocketAddr>, state: &
         };
     }
 
-    match state.waf.inspect(parts, None) {
+    match state.waf.inspect(parts, body) {
+        WafVerdict::Block {
+            rule_id,
+            description,
+        } => Verdict::WafBlocked {
+            rule_id,
+            description,
+        },
+        WafVerdict::Allow => Verdict::Allow,
+    }
+}
+
+/// Runs the WAF against a request head and body, and nothing else.
+///
+/// The relay calls this for its second phase: the blocklist and the rate
+/// limiter have already been consulted for the same request, and consulting
+/// the rate limiter twice would charge the client twice for one request.
+pub fn evaluate_body(
+    parts: &http::request::Parts,
+    body: &[u8],
+    state: &ShieldState,
+) -> Verdict {
+    match state.waf.inspect(parts, Some(body)) {
         WafVerdict::Block {
             rule_id,
             description,

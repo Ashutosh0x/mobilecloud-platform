@@ -9,7 +9,7 @@ import { BUILDER_DISABLED, builderConfig, dispatchDeploy, dispatchRollback, prob
 import { ROLES, hasPermission, normalizeRole, roleFor, viewerMayMutate } from "./rbac.ts";
 import { dataRoot, isRetiredPassword, newId, openDb, tokenHash, verifyPassword } from "./db.ts";
 import { ecosystemRoute } from "./ecosystem.ts";
-import { collectBlockchainHealth } from "./blockchain-health.ts";
+import { collectChainHealth } from "./chain-monitor.ts";
 import { collectAnalytics, collectHost, collectMetrics } from "./metrics.ts";
 import { collectSubsystems } from "./health.ts";
 import {
@@ -2361,7 +2361,10 @@ async function route(req: Request, parts: string[], requestId: string): Promise<
     return { response: json(report), status: 200, owner };
   }
   if (key === "GET blockchain/latency") {
-    return { response: json(await collectBlockchainHealth()), status: 200, owner };
+    // `?force=1` (the "Probe now" button) bypasses the short-lived cache but
+    // still shares an in-flight run, so a manual refresh cannot stack probes.
+    const force = new URL(req.url).searchParams.get("force") === "1";
+    return { response: json(await collectChainHealth(db, { force })), status: 200, owner };
   }
   if (key === "GET metrics") return { response: json(collectMetrics(db, owner, operatorMetrics)), status: 200, owner };
   if (key === "GET host") return { response: json(collectHost(operatorMetrics)), status: 200, owner };

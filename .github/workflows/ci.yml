@@ -29,6 +29,10 @@ jobs:
         run: cargo test -p core-engine --release
       - name: trading-engine tests
         run: cargo test -p trading-engine --release
+      - name: Edge shield tests
+        run: cargo test -p mobilecloud-shield --release
+      - name: Edge tunnel tests
+        run: cargo test -p mobilecloud-tunnel --release
       - name: Build Soroban WASM
         run: cargo build -p por-verifier --target wasm32-unknown-unknown --release
 

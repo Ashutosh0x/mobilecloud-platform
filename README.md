@@ -773,6 +773,7 @@ The manifest seals the 26 regression snapshots, the contract sources, the crate 
 | [IMPLEMENTATION_ROADMAP.md](docs/IMPLEMENTATION_ROADMAP.md) | The 12-phase engineering program with per-phase status, acceptance criteria, and the architecture decision record |
 | [SECURITY_THREAT_MODEL.md](docs/SECURITY_THREAT_MODEL.md) | Platform assets, trust boundaries, threat table with control status, and the adversarial test plan |
 | [PRODUCTION_READINESS.md](docs/PRODUCTION_READINESS.md) | What is deployable today, secrets posture, health/backup/DR gaps, and the pre-launch checklist |
+| [OPERATIONAL-READINESS-2026-11.md](docs/OPERATIONAL-READINESS-2026-11.md) | The operational-readiness milestone: repository audit summary, the edge security-hardening and chain-monitoring changes, tests and results, and Milestones A–E |
 
 ---
 
