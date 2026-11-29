@@ -25,10 +25,11 @@ type ProbeHistory = {
 };
 
 type BlockchainProbe = {
-  id: "stellar" | "xrpl";
+  id: string;
   name: string;
   asset: string;
-  network: "mainnet";
+  network: string;
+  family: "stellar" | "xrpl" | "evm" | "solana" | "tron" | "bitcoin";
   method: string;
   endpoint: string;
   url: string;
@@ -53,17 +54,45 @@ type BlockchainHealthReport = {
   alerts: ChainAlert[];
 };
 
-const ICON: Record<BlockchainProbe["id"], string> = { stellar: "stellar", xrpl: "xrp" };
+/**
+ * Each chain id maps to its brand glyph. Every EVM chain shares the Ethereum
+ * mark because they are Ethereum-compatible; Solana, TRON and Bitcoin keep
+ * their own marks because they are not.
+ */
+const ICON: Record<string, string> = {
+  stellar: "stellar",
+  xrpl: "xrp",
+  solana: "solana",
+  tron: "tron",
+  bitcoin: "bitcoin",
+  ethereum: "ethereum",
+  base: "ethereum",
+  arbitrum: "ethereum",
+  optimism: "ethereum",
+  polygon: "ethereum",
+  bnb: "ethereum",
+  avalanche: "ethereum",
+};
+
+const FAMILY_LABEL: Record<BlockchainProbe["family"], string> = {
+  stellar: "Soroban · settlement",
+  xrpl: "XRP Ledger · settlement",
+  evm: "EVM · Ethereum-compatible",
+  solana: "Solana · slot/epoch",
+  tron: "TRON · account model",
+  bitcoin: "Bitcoin · UTXO",
+};
 
 /**
  * The Chains page.
  *
- * It shows a live, read-only read of the two mainnet networks this platform
- * settles on — Stellar (Soroban) and the XRP Ledger (Clio) — with the ledger
- * height and server state each endpoint reported beside the round-trip
- * latency. Availability and transitions are computed from observations this
- * control-plane host actually recorded, not assumed. Nothing here submits a
- * transaction or claims settlement.
+ * It shows a live, read-only read of every chain this control-plane host can
+ * reach — Stellar (Soroban), the XRP Ledger (Clio), the supported EVM chains,
+ * Solana, TRON and Bitcoin — with the block or ledger height each endpoint
+ * reported beside the round-trip latency. Availability and transitions are
+ * computed from observations this control-plane host actually recorded, not
+ * assumed. Nothing here submits a transaction, and monitoring a chain is not
+ * a claim that it supports transaction execution.
  */
 export function ChainsView() {
   const [report, setReport] = useState<BlockchainHealthReport | null>(null);
@@ -92,15 +121,16 @@ export function ChainsView() {
         <div>
           <h2>Chains</h2>
           <p>
-            Live mainnet reads for Stellar (Soroban) and the XRP Ledger (Clio). Latency is a network round trip from
-            this control-plane host{report ? ` (${report.measuredFrom})` : ""}, not a regional PoP figure.
+            Live read-only mainnet reads for Stellar (Soroban), the XRP Ledger (Clio), the supported EVM chains, Solana,
+            TRON and Bitcoin. Latency is a network round trip from this control-plane host{report ? ` (${report.measuredFrom})` : ""},
+            not a regional PoP figure.
           </p>
         </div>
         <button className="ghost" type="button" onClick={() => void load(true)}>Probe now</button>
       </header>
 
       <article className="panel">
-        <p className="sub">Each card runs one read-only health method and reports the on-chain values it returned. These readings do not measure transaction inclusion, consensus, or settlement, and no live execution service is connected.</p>
+        <p className="sub">Each card runs one read-only health method and reports the on-chain values it returned — a block or ledger height, not a transaction. These readings do not measure transaction inclusion, consensus, or settlement, no live execution service is connected, and monitoring a chain is not a claim that it supports transaction execution.</p>
       </article>
 
       {probeError && <p className="notice">The latest probe request failed. The most recent observations are shown if any were recorded.</p>}
@@ -137,10 +167,11 @@ export function ChainsView() {
               <article key={probe.id} className="panel">
                 <div className="panel-head">
                   <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                    <span className="glyph" style={{ color: "var(--cyan)" }}><Icon name={ICON[probe.id]} size={22} /></span>
+                    <span className="glyph" style={{ color: "var(--cyan)" }}><Icon name={ICON[probe.id] ?? "globe"} size={22} /></span>
                     <div>
                       <h3 style={{ margin: 0 }}>{probe.name}</h3>
-                      <p className="sub" style={{ margin: 0 }}>{probe.asset} · Mainnet · {probe.method}</p>
+                      <p className="sub" style={{ margin: 0 }}>{probe.asset} · {probe.network} · {probe.method}</p>
+                      <p className="sub" style={{ margin: 0 }}>{FAMILY_LABEL[probe.family] ?? "Read-only probe"}</p>
                     </div>
                   </div>
                   <StatusPill status={status} label={statusText} tone={tone} />

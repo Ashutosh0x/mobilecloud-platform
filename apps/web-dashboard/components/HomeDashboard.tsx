@@ -395,10 +395,11 @@ type ProbeHistory = {
 };
 
 type BlockchainProbe = {
-  id: "stellar" | "xrpl";
+  id: string;
   name: string;
   asset: string;
-  network: "mainnet";
+  network: string;
+  family: "stellar" | "xrpl" | "evm" | "solana" | "tron" | "bitcoin";
   method: string;
   endpoint: string;
   url: string;
@@ -432,14 +433,27 @@ function BlockchainLatencyPanel({
   onRefresh: () => void;
 }) {
   const now = Date.now();
-  const iconNames = { stellar: "stellar", xrpl: "xrp" } as const;
+  const iconNames: Record<string, string> = {
+    stellar: "stellar",
+    xrpl: "xrp",
+    solana: "solana",
+    tron: "tron",
+    bitcoin: "bitcoin",
+    ethereum: "ethereum",
+    base: "ethereum",
+    arbitrum: "ethereum",
+    optimism: "ethereum",
+    polygon: "ethereum",
+    bnb: "ethereum",
+    avalanche: "ethereum",
+  };
 
   return (
     <section className="panel" style={{ marginTop: 16 }}>
       <div className="panel-head">
         <div>
           <h3>Chain health</h3>
-          <p className="sub">Stellar + XRP Ledger mainnet · read-only probes measured from {report ? report.measuredFrom : "this control-plane host"} · refreshes every 20s</p>
+          <p className="sub">Stellar, XRP Ledger, EVM chains, Solana, TRON + Bitcoin · read-only probes measured from {report ? report.measuredFrom : "this control-plane host"} · refreshes every 20s</p>
         </div>
         <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
           <Link href="/chains">View chains</Link>
@@ -466,10 +480,10 @@ function BlockchainLatencyPanel({
             return (
               <article key={probe.id} className="list-row" style={{ display: "block", border: "1px solid var(--border)", borderRadius: 8, padding: 12 }}>
                 <div style={{ display: "flex", alignItems: "center", gap: 9 }}>
-                  <span className="glyph" style={{ color: "var(--cyan)" }}><Icon name={iconNames[probe.id]} size={18} /></span>
+                  <span className="glyph" style={{ color: "var(--cyan)" }}><Icon name={iconNames[probe.id] ?? "globe"} size={18} /></span>
                   <div style={{ flex: 1, minWidth: 0 }}>
                     <div className="name">{probe.name}</div>
-                    <div className="sub">{probe.asset} · Mainnet · {probe.method}</div>
+                    <div className="sub">{probe.asset} · {probe.network} · {probe.method}</div>
                   </div>
                   <span className={badge}>{statusText}</span>
                 </div>

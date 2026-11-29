@@ -13,11 +13,24 @@ function freshDb() {
 
 const STELLAR_BODY = { jsonrpc: "2.0", id: 1, result: { sequence: 5978933, protocolVersion: 30, id: "abc123def4567890wxyz" } };
 const XRPL_BODY = { result: { info: { server_state: "full", build_version: "3.4.1", validated_ledger: { seq: 108640330 } } } };
+const SOLANA_BODY = { jsonrpc: "2.0", id: 1, result: { absoluteSlot: 289000000, blockHeight: 287000000, epoch: 600 } };
+const TRON_BODY = { block_header: { raw_data: { number: 66000000, timestamp: 1795930316935 } } };
+const EVM_BODY = { jsonrpc: "2.0", id: 1, result: "0x1500000" };
+
+/** Routes every registered endpoint to a valid, healthy-looking response. */
+function routeAll(url: string): Response {
+  if (url.includes("sorobanrpc")) return Response.json(STELLAR_BODY);
+  if (url.includes("xrplcluster")) return Response.json(XRPL_BODY);
+  if (url.includes("solana")) return Response.json(SOLANA_BODY);
+  if (url.includes("trongrid")) return Response.json(TRON_BODY);
+  if (url.includes("blockstream")) return new Response("870000\n", { status: 200 });
+  return Response.json(EVM_BODY);
+}
 
 function healthyFetcher(counter: { calls: number }): typeof fetch {
   return async (input) => {
     counter.calls += 1;
-    return String(input).includes("sorobanrpc") ? Response.json(STELLAR_BODY) : Response.json(XRPL_BODY);
+    return routeAll(String(input));
   };
 }
 
@@ -34,7 +47,7 @@ test("overlapping callers share a single probe run", async () => {
   const fetcher: typeof fetch = async (input) => {
     counter.calls += 1;
     await gate;
-    return String(input).includes("sorobanrpc") ? Response.json(STELLAR_BODY) : Response.json(XRPL_BODY);
+    return routeAll(String(input));
   };
   const config = chainMonitorConfig();
 
@@ -43,10 +56,13 @@ test("overlapping callers share a single probe run", async () => {
   release();
   const [a, b] = await Promise.all([first, second]);
 
-  // One request per chain, not two callers times two chains.
-  assert.equal(counter.calls, 2);
+  // One request per chain, not two callers times every chain.
+  assert.equal(a.probes.length, 12);
+  assert.equal(counter.calls, a.probes.length);
+  assert.equal(new Set(a.probes.map((probe) => probe.id)).size, 12);
   assert.equal(a.source, "probe");
-  assert.deepEqual(a.probes.map((probe) => probe.id).sort(), ["stellar", "xrpl"]);
+  assert.ok(a.probes.some((probe) => probe.id === "stellar"));
+  assert.ok(a.probes.some((probe) => probe.id === "xrpl"));
   assert.equal(b.checkedAt, a.checkedAt);
 });
 
@@ -58,15 +74,16 @@ test("a call inside the minimum interval is cached, and force re-probes", async 
 
   const first = await collectChainHealth(db, { fetcher: healthyFetcher(counter), now: 5_000, config });
   assert.equal(first.source, "probe");
-  assert.equal(counter.calls, 2);
+  const perRun = first.probes.length;
+  assert.equal(counter.calls, perRun);
 
   const second = await collectChainHealth(db, { fetcher: healthyFetcher(counter), now: 8_000, config });
   assert.equal(second.source, "cache");
-  assert.equal(counter.calls, 2);
+  assert.equal(counter.calls, perRun);
 
   const forced = await collectChainHealth(db, { fetcher: healthyFetcher(counter), now: 8_000, config, force: true });
   assert.equal(forced.source, "probe");
-  assert.equal(counter.calls, 4);
+  assert.equal(counter.calls, perRun * 2);
 });
 
 test("availability and transitions are derived from recorded observations", async () => {
@@ -116,9 +133,9 @@ test("a consecutive-failure streak raises a configurable alert", async () => {
   await collectChainHealth(db, { fetcher: downFetcher, now: 1_000, config });
   const report = await collectChainHealth(db, { fetcher: downFetcher, now: 2_000, config });
 
-  assert.equal(report.alerts.length, 2);
+  assert.equal(report.alerts.length, report.probes.length);
   assert.ok(report.alerts.every((alert) => alert.level === "critical"));
-  assert.match(report.alerts[0].reason, /consecutive non-healthy/);
+  assert.match(report.alerts.find((alert) => alert.probeId === "stellar")!.reason, /consecutive non-healthy/);
 });
 
 test("a healthy chain raises no alert", async () => {
