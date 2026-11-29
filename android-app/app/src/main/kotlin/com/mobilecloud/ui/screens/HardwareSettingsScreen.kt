@@ -85,7 +85,7 @@ fun HardwareSettingsScreen() {
                 Text("Settings", color = Aurora.TextHi, fontSize = 22.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.4).sp)
                 Text("Power, thermals & hardware shield", color = Aurora.TextMid, fontSize = 11.sp)
             }
-            IconBadge(Icons.Filled.Shield, Aurora.Cyan, size = 32.dp, iconSize = 16.dp)
+            IconBadge(Icons.Filled.Shield, Aurora.Accent, size = 32.dp, iconSize = 16.dp)
         }
 
         Spacer(Modifier.height(14.dp))
@@ -101,7 +101,7 @@ fun HardwareSettingsScreen() {
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconBadge(Icons.Filled.BatteryChargingFull, Aurora.Cyan, size = 28.dp, iconSize = 15.dp)
+                        IconBadge(Icons.Filled.BatteryChargingFull, Aurora.Accent, size = 28.dp, iconSize = 15.dp)
                         Spacer(Modifier.width(8.dp))
                         SectionLabel("BATTERY TELEMETRY")
                     }
@@ -124,7 +124,7 @@ fun HardwareSettingsScreen() {
         GlowCard(Modifier.fillMaxWidth(), glow = Aurora.Border, corner = 12.dp) {
             Column(Modifier.padding(16.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconBadge(Icons.Filled.Key, Aurora.Cyan, size = 28.dp, iconSize = 15.dp)
+                    IconBadge(Icons.Filled.Key, Aurora.Accent, size = 28.dp, iconSize = 15.dp)
                     Spacer(Modifier.width(8.dp))
                     SectionLabel("HARDWARE KEYSTORE (EVIDENCE-BACKED)")
                 }
@@ -133,14 +133,14 @@ fun HardwareSettingsScreen() {
                     "Security level: ${keystore.securityLevel}",
                     color = when (keystore.securityLevel) {
                         "STRONGBOX" -> Aurora.GlowGreen
-                        "TEE" -> Aurora.Cyan
+                        "TEE" -> Aurora.Accent
                         else -> Aurora.Amber
                     },
                     fontSize = 14.sp, fontWeight = FontWeight.Bold, fontFamily = AppFonts.Mono,
                 )
                 Spacer(Modifier.height(4.dp))
                 KVRow("Algorithm", keystore.keyAlgorithm)
-                KVRow("PubKey SHA-256", keystore.publicKeySha256.take(18) + "…", valueColor = Aurora.Cyan)
+                KVRow("PubKey SHA-256", keystore.publicKeySha256.take(18) + "…", valueColor = Aurora.Accent)
                 Text(keystore.detail, color = Aurora.TextMid, fontSize = 10.5.sp, lineHeight = 14.sp)
                 Spacer(Modifier.height(12.dp))
                 Button(

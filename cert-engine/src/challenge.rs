@@ -65,11 +65,16 @@ impl Challenge {
     /// Derive a DNS-01 challenge for `identifier`.
     pub fn dns01(identifier: &str, token: &str, key: &AcmeAccountKey) -> Result<Self, CertError> {
         let identifier = canonical_name(identifier);
-        let fqdn = dns01_record_name(&identifier);
-        let zone = registrable_zone(&fqdn);
+        // The zone comes from the *identifier*, not from the challenge record
+        // name. `_acme-challenge.localhost` has two labels and would look
+        // registrable, so a zone-less host would slip through and the
+        // `_acme-challenge` record would land in the wrong place — which is
+        // the one failure this derivation exists to prevent.
+        let zone = registrable_zone(&identifier);
         if zone.is_empty() {
             return Err(CertError::Acme(format!("cannot derive a zone for '{identifier}'")));
         }
+        let fqdn = dns01_record_name(&identifier);
         let relative_name = relative_to(&fqdn, &zone);
         Ok(Self {
             kind: ChallengeType::Dns01,

@@ -358,7 +358,7 @@ fun TrafficChart(
 fun MeshTopology(
     modifier: Modifier = Modifier,
     peers: Int = 5,
-    centerColor: Color = Aurora.Cyan,
+    centerColor: Color = Aurora.Accent,
     animate: Boolean = true,
 ) {
     var tick by remember { mutableIntStateOf(0) }
@@ -406,7 +406,7 @@ fun DotTickSlider(
     range: ClosedFloatingPointRange<Float>,
     ticks: Int = 11,
     modifier: Modifier = Modifier,
-    activeColor: Color = Aurora.Cyan,
+    activeColor: Color = Aurora.Accent,
 ) {
     var dragging by remember { mutableStateOf(false) }
     val fraction = ((value - range.start) / (range.endInclusive - range.start)).coerceIn(0f, 1f)

@@ -149,15 +149,6 @@ fn validate_services(services: &[ServiceMapping]) -> anyhow::Result<()> {
 
 // ───────────────────── service registry ──────────────────────────
 
-/// A registered tunnel client's services.
-#[derive(Debug)]
-struct RegisteredClient {
-    /// yamux control handle — used to open substreams.
-    control: Control,
-    /// Map of service name → local port on the client (informational).
-    services: Vec<String>,
-}
-
 /// One registered service.
 ///
 /// The owner is the fingerprint of the key that registered the service. A

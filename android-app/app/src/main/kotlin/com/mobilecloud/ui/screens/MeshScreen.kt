@@ -71,7 +71,7 @@ fun MeshScreen() {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 StatusPill("SIMULATED", color = Aurora.Amber)
                 Spacer(Modifier.width(8.dp))
-                IconBadge(Icons.Filled.Hub, Aurora.Cyan, size = 32.dp, iconSize = 16.dp)
+                IconBadge(Icons.Filled.Hub, Aurora.Accent, size = 32.dp, iconSize = 16.dp)
             }
         }
 
@@ -118,8 +118,8 @@ fun MeshScreen() {
                 SectionLabel("REGIONAL RTT REFERENCE (TYPICAL VALUES — NOT MEASURED HERE)")
                 Spacer(Modifier.height(12.dp))
                 RttBar("us-east (typical)", 12, Aurora.GlowGreen)
-                RttBar("eu-central (typical)", 84, Aurora.Cyan)
-                RttBar("ap-northeast (typical)", 98, Aurora.Cyan)
+                RttBar("eu-central (typical)", 84, Aurora.Accent)
+                RttBar("ap-northeast (typical)", 98, Aurora.Accent)
                 RttBar("ap-south (typical)", 112, Aurora.Amber)
                 RttBar("eu-west relay (typical)", 38, Aurora.GlowGreen)
                 Spacer(Modifier.height(10.dp))
@@ -138,8 +138,8 @@ fun MeshScreen() {
                 SectionLabel("SPECIMEN PEER TABLE (PLACEHOLDER VPN PLAN — NO LIVE TUNNELS)")
                 Spacer(Modifier.height(8.dp))
                 PeerRow("01-Ashburn-Solana-Prime", "12.4 ms", "Direct 5G-UWB", Aurora.GlowGreen)
-                PeerRow("02-Frankfurt-Jito-Engine", "84.1 ms", "WireGuard-EU", Aurora.Cyan)
-                PeerRow("03-Tokyo-Validator-Node", "98.6 ms", "WireGuard-AP", Aurora.Cyan)
+                PeerRow("02-Frankfurt-Jito-Engine", "84.1 ms", "WireGuard-EU", Aurora.Accent)
+                PeerRow("03-Tokyo-Validator-Node", "98.6 ms", "WireGuard-AP", Aurora.Accent)
                 PeerRow("04-Mumbai-Edge-Relay", "112.0 ms", "WireGuard-IN", Aurora.Amber)
             }
         }

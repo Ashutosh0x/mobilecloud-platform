@@ -117,7 +117,7 @@ fun TradingScreen() {
                     Text("Min Spread Threshold", color = Aurora.TextMid, fontSize = 14.sp)
                     Text(
                         "%.1f bps".format(minSpreadBps),
-                        color = Aurora.Cyan,
+                        color = Aurora.Accent,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Bold,
                         fontFamily = AppFonts.Mono,
@@ -226,7 +226,7 @@ private fun ScreenTitle(title: String, subtitle: String) {
                 .border(androidx.compose.foundation.BorderStroke(1.dp, Aurora.Border), RoundedCornerShape(8.dp)),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(Icons.AutoMirrored.Filled.ShowChart, null, tint = Aurora.Cyan, modifier = Modifier.size(17.dp))
+            Icon(Icons.AutoMirrored.Filled.ShowChart, null, tint = Aurora.Accent, modifier = Modifier.size(17.dp))
         }
     }
 }

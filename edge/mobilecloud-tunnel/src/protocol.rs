@@ -102,11 +102,14 @@ fn canonical_services(services: &[ServiceMapping]) -> String {
 }
 
 /// Control messages exchanged between client and relay over the control channel.
+///
+/// There is no "register a service" message: the service list is part of the
+/// signed handshake, so a client cannot add a name to the relay's registry
+/// after the fact. A control message that is not covered by the signature
+/// would be exactly the unsigned path the handshake is signed to close.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", content = "payload")]
 pub enum ControlMessage {
-    /// Register a new service after the initial handshake.
-    RegisterService(ServiceMapping),
     /// Heartbeat ping from the client.
     Heartbeat { seq: u64 },
     /// Heartbeat acknowledgement from the relay.

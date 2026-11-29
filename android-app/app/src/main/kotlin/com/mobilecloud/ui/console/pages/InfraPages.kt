@@ -484,7 +484,7 @@ fun BillingPage(store: ConsoleStore) {
                 .padding(bottom = 10.dp)
                 .clip(RoundedCornerShape(12.dp))
                 .background(Aurora.Card)
-                .border(1.dp, if (on) Aurora.Cyan else Aurora.Border, RoundedCornerShape(12.dp))
+                .border(1.dp, if (on) Aurora.Accent else Aurora.Border, RoundedCornerShape(12.dp))
                 .clickable {
                     store.action(scope, "Plan preference saved. Nothing was charged.") { store.call("billing", jobj("plan" to plan)) }
                 }
@@ -495,7 +495,7 @@ fun BillingPage(store: ConsoleStore) {
                 Spacer(Modifier.height(3.dp))
                 Text(
                     if (on) "Stored preference" else "Save as preference",
-                    color = if (on) Aurora.Cyan else Aurora.TextMid, fontSize = 11.sp,
+                    color = if (on) Aurora.Accent else Aurora.TextMid, fontSize = 11.sp,
                 )
             }
         }

@@ -30,8 +30,12 @@ use crate::record::{Record, RecordError, RecordType};
 use crate::store::{DnsStore, StoreError, Zone};
 use crate::wire;
 
-/// Shared handler state. Generic over the store so a replicated SQL store can
-/// be dropped in without touching a handler.
+/// Shared handler state.
+///
+/// The store is a trait so a different backing store can be supplied, but the
+/// repository ships one implementation: `MemoryStore`, which persists to a
+/// JSON file when a path is configured. A replicated or transactional store is
+/// not implemented here.
 pub struct AppState<S: DnsStore + 'static> {
     pub store: Arc<S>,
     pub geo: Arc<GeoRouter>,

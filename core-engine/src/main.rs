@@ -935,6 +935,7 @@ pub(crate) fn shield_state() -> &'static mobilecloud_shield::middleware::ShieldS
 }
 
 /// The peer address of a request, when the server attached it.
+#[allow(dead_code)]
 fn request_peer(req: &axum::extract::Request) -> Option<SocketAddr> {
     req.extensions()
         .get::<axum::extract::ConnectInfo<SocketAddr>>()

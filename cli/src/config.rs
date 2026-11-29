@@ -12,9 +12,7 @@ use std::collections::BTreeMap;
 use std::env;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::path::PathBuf;
-#[cfg(unix)]
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -139,6 +137,8 @@ impl Credentials {
             let _ = fs::remove_file(&temporary);
             return Err(error).with_context(|| format!("could not replace {}", path.display()));
         }
+        #[cfg(windows)]
+        restrict_to_current_user(&path)?;
         Ok(())
     }
 
@@ -200,6 +200,43 @@ fn ensure_private(path: &Path) -> Result<()> {
             "{} is readable by other users (mode {:o}). Run `chmod 600 {}` and try again.",
             path.display(),
             mode,
+            path.display()
+        );
+    }
+    Ok(())
+}
+
+/// Restricts the credential file to the current user on Windows.
+///
+/// Unix gets the file mode; Windows has no equivalent, so the file inherits
+/// the ACL of the profile directory — which is not always private. `icacls`
+/// is present on every supported Windows, so the file is given an explicit
+/// user-only DACL instead.
+#[cfg(windows)]
+fn restrict_to_current_user(path: &Path) -> Result<()> {
+    let account = std::process::Command::new("whoami")
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| std::env::var("USERNAME").unwrap_or_default());
+    if account.is_empty() {
+        bail!(
+            "could not determine the current account, so the credential file was not restricted: {}",
+            path.display()
+        );
+    }
+    let status = std::process::Command::new("icacls")
+        .arg(path)
+        .args(["/inheritance:r", "/grant:r"])
+        .arg(format!("{account}:(F)"))
+        .stdout(std::process::Stdio::null())
+        .status()
+        .map_err(|error| anyhow::anyhow!("could not restrict the credential file: {error}"))?;
+    if !status.success() {
+        bail!(
+            "could not restrict the credential file to the current user: {}",
             path.display()
         );
     }

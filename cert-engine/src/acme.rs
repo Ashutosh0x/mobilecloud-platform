@@ -239,13 +239,22 @@ pub struct AcmeDirectory {
 impl AcmeDirectory {
     /// Parse a directory document. Unknown members are ignored, as RFC 8555
     /// requires, so a CA can add endpoints without breaking us.
+    ///
+    /// Every endpoint the directory names must be **https**. A directory
+    /// served over plain HTTP — or edited in flight — would send the account
+    /// key's signed requests to a host of its choosing.
     pub fn parse(value: &Value) -> Result<Self, CertError> {
         let required = |key: &str| -> Result<String, CertError> {
-            value
+            let url = value
                 .get(key)
                 .and_then(Value::as_str)
-                .map(str::to_string)
-                .ok_or_else(|| CertError::Acme(format!("directory is missing '{key}'")))
+                .ok_or_else(|| CertError::Acme(format!("directory is missing '{key}'")))?;
+            if !url.starts_with("https://") {
+                return Err(CertError::Acme(format!(
+                    "directory endpoint '{key}' is not https: {url}"
+                )));
+            }
+            Ok(url.to_string())
         };
         let meta = value.get("meta").and_then(Value::as_object).map(parse_meta);
         Ok(Self {
@@ -472,6 +481,18 @@ mod tests {
     #[test]
     fn directory_parsing_requires_the_mandatory_endpoints() {
         let value = serde_json::json!({ "newNonce": "https://ca/new-nonce" });
+        assert!(matches!(AcmeDirectory::parse(&value), Err(CertError::Acme(_))));
+    }
+
+    #[test]
+    fn a_directory_endpoint_that_is_not_https_is_refused() {
+        // A directory served over plain HTTP would send the account key's
+        // signed requests to a host of its choosing.
+        let value = serde_json::json!({
+            "newNonce": "http://ca/new-nonce",
+            "newAccount": "https://ca/new-account",
+            "newOrder": "https://ca/new-order"
+        });
         assert!(matches!(AcmeDirectory::parse(&value), Err(CertError::Acme(_))));
     }
 

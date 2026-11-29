@@ -200,7 +200,7 @@ fun LoginApprovalScreen(
             .padding(horizontal = 18.dp, vertical = 22.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Filled.Fingerprint, contentDescription = null, tint = Aurora.Cyan, modifier = Modifier.size(16.dp))
+            Icon(Icons.Filled.Fingerprint, contentDescription = null, tint = Aurora.Accent, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(8.dp))
             Text(
                 "MOBILECLOUD AUTH",
@@ -254,7 +254,7 @@ fun LoginApprovalScreen(
             ) {
                 Text(
                     request.verificationCode,
-                    color = Aurora.Cyan,
+                    color = Aurora.Accent,
                     fontSize = 30.sp,
                     fontWeight = FontWeight.Bold,
                     fontFamily = AppFonts.Mono,

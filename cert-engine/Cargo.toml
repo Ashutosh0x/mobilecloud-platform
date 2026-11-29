@@ -9,9 +9,9 @@ description = "MobileCloud certificate engine — ACME lifecycle automation repl
 name = "mc_cert_engine"
 path = "src/lib.rs"
 
-[[bin]]
-name = "mc-cert-engine"
-path = "src/main.rs"
+# The daemon that would drive this crate is not written yet. The library is
+# the part that decides what gets published and what the CA will look for,
+# and it is what the tests cover.
 
 [dependencies]
 # The DNS-01 challenge is published through our own authoritative server, so the
@@ -27,6 +27,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 sha2 = { workspace = true }
+hex = { workspace = true }
 base64 = "0.22"
 chrono = { version = "0.4", features = ["serde"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "native-tls"] }

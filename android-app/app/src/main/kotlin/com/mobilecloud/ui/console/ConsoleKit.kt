@@ -64,7 +64,7 @@ fun toneColor(tone: Tone): Color = when (tone) {
     Tone.OK -> Aurora.GlowGreen
     Tone.WARN -> Aurora.Amber
     Tone.BAD -> Aurora.Red
-    Tone.INFO -> Aurora.Cyan
+    Tone.INFO -> Aurora.Accent
     Tone.NEUTRAL -> Aurora.TextMid
 }
 
@@ -291,7 +291,7 @@ fun CField(
                     fontSize = 13.sp,
                     fontFamily = if (mono) AppFonts.Mono else AppFonts.Sans,
                 ),
-                cursorBrush = SolidColor(Aurora.Cyan),
+                cursorBrush = SolidColor(Aurora.Accent),
                 keyboardOptions = KeyboardOptions(keyboardType = if (password) KeyboardType.Password else keyboardType),
                 visualTransformation = if (password) PasswordVisualTransformation() else VisualTransformation.None,
                 modifier = Modifier.fillMaxWidth().height(if (singleLine) 20.dp else minHeight.dp),
@@ -309,13 +309,13 @@ fun CField(
 /** `.toggle` — web-styled switch. */
 @Composable
 fun CToggle(checked: Boolean, onCheckedChange: (Boolean) -> Unit, modifier: Modifier = Modifier) {
-    val track = if (checked) Aurora.Cyan else Aurora.Track
+    val track = if (checked) Aurora.Accent else Aurora.Track
     Box(
         modifier
             .size(width = 40.dp, height = 22.dp)
             .clip(RoundedCornerShape(999.dp))
             .background(track)
-            .border(1.dp, if (checked) Aurora.Cyan else Aurora.Border, RoundedCornerShape(999.dp))
+            .border(1.dp, if (checked) Aurora.Accent else Aurora.Border, RoundedCornerShape(999.dp))
             .clickable { onCheckedChange(!checked) },
         contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart,
     ) {
@@ -375,7 +375,7 @@ fun RangeTabs(
                 fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
                 modifier = Modifier
                     .clip(RoundedCornerShape(6.dp))
-                    .background(if (on) Aurora.Cyan else Color.Transparent)
+                    .background(if (on) Aurora.Accent else Color.Transparent)
                     .clickable { onSelect(option) }
                     .padding(horizontal = 10.dp, vertical = 5.dp),
             )
@@ -509,7 +509,7 @@ fun BarChart(
 
 /** Web `.hours` — a row of thin vertical bars for per-hour traffic. */
 @Composable
-fun HourBars(counts: List<Int>, modifier: Modifier = Modifier, color: Color = Aurora.Cyan) {
+fun HourBars(counts: List<Int>, modifier: Modifier = Modifier, color: Color = Aurora.Accent) {
     val peak = counts.maxOrNull()?.coerceAtLeast(1) ?: 1
     androidx.compose.foundation.Canvas(modifier) {
         if (counts.isEmpty()) return@Canvas
@@ -614,7 +614,7 @@ fun ctime(ts: Long): String = Fmt.rel(ts)
 
 /** `.meter` — labelled progress row (CPU / Memory / Disk). */
 @Composable
-fun CMeterRow(label: String, valueText: String, pct: Float, color: Color = Aurora.Cyan) {
+fun CMeterRow(label: String, valueText: String, pct: Float, color: Color = Aurora.Accent) {
     Column(Modifier.fillMaxWidth().padding(vertical = 7.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(label, color = Aurora.TextMid, fontSize = 12.sp, modifier = Modifier.weight(1f))

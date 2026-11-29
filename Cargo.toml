@@ -10,6 +10,7 @@ members = [
     "edge/mobilecloud-shield",
     "edge/mobilecloud-tunnel",
     "dns-authority",
+    "cert-engine",
     "fleet-mesh",
     "cli",
 ]

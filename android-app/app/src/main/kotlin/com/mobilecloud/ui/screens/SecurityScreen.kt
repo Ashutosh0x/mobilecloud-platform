@@ -75,7 +75,7 @@ fun SecurityScreen() {
             ) {
                 Text(
                     "← Security",
-                    color = Aurora.Cyan,
+                    color = Aurora.Accent,
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.clickable { showMesh = false },
                 )
@@ -99,14 +99,14 @@ fun SecurityScreen() {
                 Text("Security", color = Aurora.TextHi, fontSize = 22.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.4).sp)
                 Text("StrongBox, app lock, mesh", color = Aurora.TextMid, fontSize = 11.sp)
             }
-            IconBadge(Icons.Filled.Shield, Aurora.Cyan, size = 34.dp, iconSize = 18.dp)
+            IconBadge(Icons.Filled.Shield, Aurora.Accent, size = 34.dp, iconSize = 18.dp)
         }
         Spacer(Modifier.height(14.dp))
 
-        GlowCard(Modifier.fillMaxWidth(), glow = Aurora.Cyan, corner = 12.dp) {
+        GlowCard(Modifier.fillMaxWidth(), glow = Aurora.Accent, corner = 12.dp) {
             Column(Modifier.padding(16.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconBadge(Icons.Filled.VerifiedUser, Aurora.Cyan, size = 28.dp, iconSize = 16.dp)
+                    IconBadge(Icons.Filled.VerifiedUser, Aurora.Accent, size = 28.dp, iconSize = 16.dp)
                     Spacer(Modifier.width(8.dp))
                     SectionLabel("DEVICE TRUST")
                 }
@@ -115,7 +115,7 @@ fun SecurityScreen() {
                     keystore.securityLevel,
                     color = when (keystore.securityLevel) {
                         "STRONGBOX" -> Aurora.GlowGreen
-                        "TEE" -> Aurora.Cyan
+                        "TEE" -> Aurora.Accent
                         else -> Aurora.Amber
                     },
                     fontSize = 20.sp,
@@ -134,7 +134,7 @@ fun SecurityScreen() {
         GlowCard(Modifier.fillMaxWidth(), glow = Aurora.Border, corner = 12.dp) {
             Column(Modifier.padding(16.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconBadge(Icons.Filled.Key, Aurora.Cyan, size = 28.dp, iconSize = 15.dp)
+                    IconBadge(Icons.Filled.Key, Aurora.Accent, size = 28.dp, iconSize = 15.dp)
                     Spacer(Modifier.width(8.dp))
                     SectionLabel("HARDWARE KEY")
                 }
@@ -142,7 +142,7 @@ fun SecurityScreen() {
                 Text("Algorithm  ${keystore.keyAlgorithm}", color = Aurora.TextMid, fontSize = 12.sp, fontFamily = AppFonts.Mono)
                 Text(
                     "SHA-256  ${keystore.publicKeySha256.take(24)}…",
-                    color = Aurora.Cyan,
+                    color = Aurora.Accent,
                     fontSize = 12.sp,
                     fontFamily = AppFonts.Mono,
                 )
@@ -162,7 +162,7 @@ fun SecurityScreen() {
 
         GlowCard(Modifier.fillMaxWidth(), corner = 12.dp) {
             Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconBadge(Icons.Filled.Fingerprint, Aurora.Cyan, size = 28.dp, iconSize = 16.dp)
+                IconBadge(Icons.Filled.Fingerprint, Aurora.Accent, size = 28.dp, iconSize = 16.dp)
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
                     Text("Biometric app lock", color = Aurora.TextHi, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
@@ -180,7 +180,7 @@ fun SecurityScreen() {
 
         GlowCard(Modifier.fillMaxWidth().clickable { showMesh = true }, glow = Aurora.Border, corner = 12.dp) {
             Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconBadge(Icons.Filled.Hub, Aurora.Cyan, size = 28.dp, iconSize = 16.dp)
+                IconBadge(Icons.Filled.Hub, Aurora.Accent, size = 28.dp, iconSize = 16.dp)
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
                     Text("Mesh cluster", color = Aurora.TextHi, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)

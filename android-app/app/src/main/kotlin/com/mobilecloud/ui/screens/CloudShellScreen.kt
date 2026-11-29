@@ -212,12 +212,12 @@ fun CloudShellScreen(modifier: Modifier = Modifier) {
                         .align(Alignment.BottomEnd)
                         .padding(10.dp)
                         .clip(RoundedCornerShape(999.dp))
-                        .background(Aurora.Cyan.copy(alpha = 0.22f))
-                        .border(1.dp, Aurora.Cyan, RoundedCornerShape(999.dp))
+                        .background(Aurora.Accent.copy(alpha = 0.22f))
+                        .border(1.dp, Aurora.Accent, RoundedCornerShape(999.dp))
                         .clickable { emulator.scrollToBottom() }
                         .padding(horizontal = 10.dp, vertical = 5.dp),
                 ) {
-                    Text("↓ LIVE", color = Aurora.Cyan, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                    Text("↓ LIVE", color = Aurora.Accent, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -275,13 +275,13 @@ private fun TermAction(
     accent: Boolean = false,
     onClick: () -> Unit,
 ) {
-    val color = if (accent) Aurora.Cyan else Aurora.TextMid
+    val color = if (accent) Aurora.Accent else Aurora.TextMid
     Box(
         modifier = Modifier
             .height(30.dp)
             .clip(RoundedCornerShape(7.dp))
             .background(Aurora.CardAlt)
-            .border(1.dp, if (accent) Aurora.Cyan else Aurora.Border, RoundedCornerShape(7.dp))
+            .border(1.dp, if (accent) Aurora.Accent else Aurora.Border, RoundedCornerShape(7.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 9.dp),
         contentAlignment = Alignment.Center,

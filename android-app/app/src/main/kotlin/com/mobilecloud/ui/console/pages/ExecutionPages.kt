@@ -103,8 +103,11 @@ fun ExecutionsPage(store: ConsoleStore) {
             "Native XLM payments only. This app holds no signing key and cannot submit a payment.",
         )
         Spacer(Modifier.height(12.dp))
-        if (error != null) {
-            Text(error, color = Aurora.Red, fontSize = 12.sp)
+        // `error` is a delegated property, so it is read into a local before
+        // it is checked — Kotlin cannot smart-cast a delegated property.
+        val failure = error
+        if (failure != null) {
+            Text(failure, color = Aurora.Red, fontSize = 12.sp)
             Spacer(Modifier.height(8.dp))
         }
         CPanel(title = "Engine status") {

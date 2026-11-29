@@ -393,9 +393,9 @@ private fun Sidebar(
                         .padding(horizontal = 8.dp, vertical = 9.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(item.icon, contentDescription = null, tint = if (on) Aurora.Cyan else Aurora.TextMid, modifier = Modifier.size(17.dp))
+                    Icon(item.icon, contentDescription = null, tint = if (on) Aurora.Accent else Aurora.TextMid, modifier = Modifier.size(17.dp))
                     Spacer(Modifier.width(10.dp))
-                    Text(item.label, color = if (on) Aurora.Cyan else Aurora.TextHi, fontSize = 13.sp, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal)
+                    Text(item.label, color = if (on) Aurora.Accent else Aurora.TextHi, fontSize = 13.sp, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal)
                 }
             }
         }
@@ -456,12 +456,12 @@ private fun BottomNav(route: String, onSelect: (String) -> Unit, onMore: () -> U
                         .then(if (on) Modifier.background(Color(0x220070F3), RoundedCornerShape(8.dp)).border(1.dp, Color(0x660070F3), RoundedCornerShape(8.dp)) else Modifier)
                         .padding(horizontal = 12.dp, vertical = 4.dp),
                 ) {
-                    Icon(item.icon, contentDescription = item.label, tint = if (on) Aurora.Cyan else Aurora.TextMid, modifier = Modifier.size(18.dp))
+                    Icon(item.icon, contentDescription = item.label, tint = if (on) Aurora.Accent else Aurora.TextMid, modifier = Modifier.size(18.dp))
                 }
                 Spacer(Modifier.height(2.dp))
                 Text(
                     if (item.label == "Overview") "Home" else item.label.split(" ").first(),
-                    color = if (on) Aurora.Cyan else Aurora.TextMid,
+                    color = if (on) Aurora.Accent else Aurora.TextMid,
                     fontSize = 10.sp, maxLines = 1,
                     fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
                 )

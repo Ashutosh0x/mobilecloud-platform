@@ -190,10 +190,10 @@ private fun KeyCap(
         modifier = Modifier
             .height(32.dp)
             .clip(shape)
-            .background(if (armed) Aurora.Cyan.copy(alpha = 0.22f) else Aurora.CardAlt)
+            .background(if (armed) Aurora.Accent.copy(alpha = 0.22f) else Aurora.CardAlt)
             .border(
                 width = 1.dp,
-                color = if (armed) Aurora.Cyan else Aurora.Border,
+                color = if (armed) Aurora.Accent else Aurora.Border,
                 shape = shape,
             )
             // Swipe up emits the popup character. A vertical drag past touch
@@ -217,7 +217,7 @@ private fun KeyCap(
     ) {
         Text(
             text = if (armed) "$label•" else label,
-            color = if (armed) Aurora.Cyan else Aurora.TextHi,
+            color = if (armed) Aurora.Accent else Aurora.TextHi,
             fontSize = 11.sp,
             fontWeight = if (armed) FontWeight.Bold else FontWeight.Medium,
             fontFamily = AppFonts.Mono,

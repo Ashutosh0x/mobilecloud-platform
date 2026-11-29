@@ -137,7 +137,7 @@ fun DashboardScreen() {
                             .padding(top = 7.dp, end = 7.dp)
                             .size(5.dp)
                             .align(Alignment.TopEnd)
-                            .background(Aurora.Cyan, CircleShape)
+                            .background(Aurora.Accent, CircleShape)
                     )
                 }
                 Spacer(Modifier.width(8.dp))
@@ -165,13 +165,13 @@ fun DashboardScreen() {
         }
 
         // ---- Hero: device identity card ----
-        GlowCard(Modifier.fillMaxWidth(), glow = Aurora.Cyan, corner = 12.dp) {
+        GlowCard(Modifier.fillMaxWidth(), glow = Aurora.Accent, corner = 12.dp) {
             Box {
                 Row(
                     Modifier.padding(16.dp).fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    IconBadge(Icons.Filled.Devices, Aurora.Cyan, size = 44.dp, iconSize = 22.dp)
+                    IconBadge(Icons.Filled.Devices, Aurora.Accent, size = 44.dp, iconSize = 22.dp)
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         SectionLabel("DEVICE NODE", color = Aurora.TextLow)
@@ -193,7 +193,7 @@ fun DashboardScreen() {
                 }
                 Icon(
                     Icons.Filled.VerifiedUser, null,
-                    tint = Aurora.Cyan,
+                    tint = Aurora.Accent,
                     modifier = Modifier.align(Alignment.TopEnd).padding(14.dp).size(18.dp),
                 )
             }
@@ -215,7 +215,7 @@ fun DashboardScreen() {
                 value = t.socTempC?.let { "%.1f°C".format(it) } ?: "N/A",
                 icon = Icons.Filled.Thermostat,
                 accent = when {
-                    t.socTempC == null -> Aurora.Cyan
+                    t.socTempC == null -> Aurora.Accent
                     t.socTempC > 45.0 -> Aurora.Red
                     t.socTempC > 41.0 -> Aurora.Amber
                     else -> Aurora.GlowGreen
@@ -326,7 +326,7 @@ fun DashboardScreen() {
                 SectionLabel("HARDWARE TELEMETRY")
                 Spacer(Modifier.height(10.dp))
                 TelemetryTile(
-                    Icons.Filled.Memory, Aurora.Cyan, "CPU",
+                    Icons.Filled.Memory, Aurora.Accent, "CPU",
                     "${t.coresOnline}/${t.coreCount} ONLINE",
                     t.currentMaxCoreKHz?.let { "now %.2f GHz · max %.2f GHz".format(it / 1e6, (t.highestCoreMaxKHz ?: it) / 1e6) }
                         ?: "freq sysfs not exposed by kernel",

@@ -120,7 +120,7 @@ fun OverviewPage(store: ConsoleStore, onNavigate: (String) -> Unit) {
     }
 
     Spacer(Modifier.height(14.dp))
-    CPanel(title = "Deployments", actions = { Text("View all", color = Aurora.Cyan, fontSize = 12.sp, modifier = Modifier.clickable { onNavigate("/deployments") }) }) {
+    CPanel(title = "Deployments", actions = { Text("View all", color = Aurora.Accent, fontSize = 12.sp, modifier = Modifier.clickable { onNavigate("/deployments") }) }) {
         if (deployments.isEmpty()) {
             CEmpty("No deployments recorded. Creating one stays blocked until a build runner is configured.")
         } else {
@@ -138,7 +138,7 @@ fun OverviewPage(store: ConsoleStore, onNavigate: (String) -> Unit) {
     }
 
     Spacer(Modifier.height(14.dp))
-    CPanel(title = "Projects", actions = { Text("Manage", color = Aurora.Cyan, fontSize = 12.sp, modifier = Modifier.clickable { onNavigate("/projects") }) }) {
+    CPanel(title = "Projects", actions = { Text("Manage", color = Aurora.Accent, fontSize = 12.sp, modifier = Modifier.clickable { onNavigate("/projects") }) }) {
         if (projects.isEmpty()) {
             CEmpty("No projects yet. Create one from the Projects page.")
         } else {
@@ -161,7 +161,7 @@ fun OverviewPage(store: ConsoleStore, onNavigate: (String) -> Unit) {
     }
 
     Spacer(Modifier.height(14.dp))
-    CPanel(title = "This host", actions = { Text("Details", color = Aurora.Cyan, fontSize = 12.sp, modifier = Modifier.clickable { onNavigate("/monitoring") }) }) {
+    CPanel(title = "This host", actions = { Text("Details", color = Aurora.Accent, fontSize = 12.sp, modifier = Modifier.clickable { onNavigate("/monitoring") }) }) {
         if (metrics == null) {
             CEmpty("Host metrics have not arrived.")
         } else {
@@ -225,7 +225,7 @@ private fun GlobalOperationsPanel(
 
         Spacer(Modifier.height(10.dp))
         CPanel(title = "Regional endpoints", actions = {
-            Text("Manage", color = Aurora.Cyan, fontSize = 12.sp, modifier = Modifier.clickable { onNavigate("/regions") })
+            Text("Manage", color = Aurora.Accent, fontSize = 12.sp, modifier = Modifier.clickable { onNavigate("/regions") })
         }) {
             when {
                 operations?.regions == null -> CEmpty("Region inventory is unavailable.")
@@ -268,7 +268,7 @@ private fun GlobalOperationsPanel(
                     Icon(
                         painter = painterResource(R.drawable.ic_stellar),
                         contentDescription = "Stellar",
-                        tint = Aurora.Cyan,
+                        tint = Aurora.Accent,
                         modifier = Modifier.size(18.dp),
                     )
                     Spacer(Modifier.width(9.dp))
@@ -321,10 +321,10 @@ private fun DeviceChip(host: HostInfo?, onClick: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
-            Modifier.size(32.dp).clip(RoundedCornerShape(8.dp)).background(Aurora.Cyan.copy(alpha = 0.12f)),
+            Modifier.size(32.dp).clip(RoundedCornerShape(8.dp)).background(Aurora.Accent.copy(alpha = 0.12f)),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(Icons.Filled.Smartphone, contentDescription = null, tint = Aurora.Cyan, modifier = Modifier.size(17.dp))
+            Icon(Icons.Filled.Smartphone, contentDescription = null, tint = Aurora.Accent, modifier = Modifier.size(17.dp))
         }
         Spacer(Modifier.width(11.dp))
         Column(Modifier.weight(1f)) {
@@ -352,7 +352,7 @@ private fun Meter(label: String, value: Double?, hint: String?) {
             Box(Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(999.dp)).background(Aurora.Track)) {
                 Box(
                     Modifier.fillMaxWidth((value / 100.0).toFloat().coerceIn(0f, 1f)).height(6.dp)
-                        .clip(RoundedCornerShape(999.dp)).background(Aurora.Cyan)
+                        .clip(RoundedCornerShape(999.dp)).background(Aurora.Accent)
                 )
             }
         }

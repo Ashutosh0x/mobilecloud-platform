@@ -3,8 +3,8 @@ package com.mobilecloud.ui.theme
 import androidx.compose.ui.graphics.Color
 
 /**
- * MobileCloud Unified Design System tokens — 100% synchronized with the
- * Next.js Web Console (`globals.css`):
+ * MobileCloud Unified Design System tokens — the same tokens as the
+ * Next.js Web Console (`globals.css`), with one name per token:
  *   --bg:       #0A0A0F (main background)
  *   --header:   #0A0A0F
  *   --card:     #12121A (card/panel surface)
@@ -35,8 +35,9 @@ object Aurora {
     val GlowGreen = Color(0xFF00C853)     // --green
     val GreenSoft = Color(0xFF00C853)     // online dot / success indicator
     val GreenDeep = Color(0xFF0B291B)     // online pill container
-    val Cyan = Color(0xFF0066FF)          // --accent
+    val Accent = Color(0xFF0066FF)        // --accent
     val Blue = Color(0xFF0066FF)          // --accent
+    val Cyan = Color(0xFF00D4FF)          // --cyan
     val Edge = Color(0xFF00D4FF)          // --cyan
     val Purple = Color(0xFF7C4DFF)        // --purple
     val PurpleDeep = Color(0xFF221452)    // active nav container
