@@ -34,6 +34,7 @@ process.env.MOBILECLOUD_BOOTSTRAP_PASSWORD = "test-operator-password";
 process.env.MOBILECLOUD_PUBLIC_ORIGIN = "https://console.example.test";
 process.env.FURLPAY_OIDC_ENABLED = "1";
 process.env.FURLPAY_OIDC_CLIENT_ID = "furlpay";
+process.env.FURLPAY_OIDC_CLIENT_SECRET = "test-furlpay-client-secret-0123456789";
 process.env.FURLPAY_OIDC_REDIRECT_URI = "https://furlpay.com/auth/mobilecloud/callback";
 process.env.FURLPAY_OIDC_SCOPES = "openid profile email";
 process.env.FURLPAY_OIDC_POST_LOGOUT_REDIRECT_URI = "https://furlpay.com/signed-out";
@@ -288,10 +289,14 @@ test("introspection and client management work over the API", async () => {
   const { transaction, code, state } = await authorize(rp, browser);
   const tokens = await rp.completeLogin({ code, state, transaction, resolveLocalAccount: () => null }).then((result) => result.tokens);
 
+  const clientAuth = {
+    authorization: `Basic ${Buffer.from("furlpay:test-furlpay-client-secret-0123456789").toString("base64")}`,
+  };
   const introspection = await request(
     "oauth/introspect",
     "POST",
-    new URLSearchParams({ token: tokens.access_token, client_id: "furlpay" }).toString(),
+    new URLSearchParams({ token: tokens.access_token }).toString(),
+    clientAuth,
   );
   assert.equal(introspection.status, 200);
   const info = await introspection.json();
@@ -300,7 +305,7 @@ test("introspection and client management work over the API", async () => {
   assert.equal(info.sub, browser.userId);
 
   await request("oauth/revoke", "POST", new URLSearchParams({ token: tokens.access_token }).toString());
-  const revoked = await (await request("oauth/introspect", "POST", new URLSearchParams({ token: tokens.access_token, client_id: "furlpay" }).toString())).json();
+  const revoked = await (await request("oauth/introspect", "POST", new URLSearchParams({ token: tokens.access_token }).toString(), { authorization: `Basic ${Buffer.from("furlpay:test-furlpay-client-secret-0123456789").toString("base64")}` })).json();
   assert.equal(revoked.active, false);
 
   const list = await request("oauth/clients", "GET", undefined, browser);

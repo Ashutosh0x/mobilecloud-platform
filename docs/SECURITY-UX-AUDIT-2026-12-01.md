@@ -5,6 +5,8 @@
 **Scope:** `android-app/app/src/main`, `apps/web-dashboard/{app,components,lib,server,public,next.config.mjs}`, and the server-side FurlPay adapter.  
 **Method:** manual source review, call-graph tracing, targeted reproductions, and the existing automated checks.
 
+> **Fix status:** see [SECURITY-UX-AUDIT-FIXES.md](SECURITY-UX-AUDIT-FIXES.md) for what was fixed, mitigated or left open after this report.
+>
 > **Bottom line:** the code is generally careful about transport, CSRF, PKCE, SSRF, token hashing and WebAuthn signature checks, and **356 web tests pass**. That is not the same as being safe. This audit found **one critical authentication bypass**, **three high-impact authorization/sandbox issues on the web**, **five high-impact Android/UX defects**, and a large number of medium/low issues — especially around biometrics being a UI gate rather than a cryptographic one, terminal clipboard access, tenant scoping, and misleading error states.
 
 ---

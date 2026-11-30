@@ -43,15 +43,9 @@ self.addEventListener("fetch", (event) => {
   if (networkOnly(url)) return;
 
   if (request.mode === "navigate") {
-    event.respondWith(
-      fetch(request)
-        .then((response) => {
-          const copy = response.clone();
-          if (response.ok) caches.open(VERSION).then((cache) => cache.put(request, copy));
-          return response;
-        })
-        .catch(async () => (await caches.match(request)) ?? caches.match("/offline")),
-    );
+    // Never persist authenticated page HTML/RSC payloads. Offline users get
+    // the static fallback; they do not get a stale copy of someone's console.
+    event.respondWith(fetch(request).catch(() => caches.match("/offline")));
     return;
   }
 

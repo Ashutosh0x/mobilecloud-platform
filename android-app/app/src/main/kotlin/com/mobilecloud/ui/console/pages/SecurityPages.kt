@@ -19,10 +19,12 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mobilecloud.console.ConsoleStore
+import com.mobilecloud.security.AppLockManager
 import com.mobilecloud.ui.console.BtnKind
 import com.mobilecloud.ui.console.CBadge
 import com.mobilecloud.ui.console.CButton
@@ -275,7 +277,9 @@ fun DevicePage(store: ConsoleStore) {
 @Composable
 fun SettingsPage(store: ConsoleStore) {
     val snap = store.snapshot ?: return
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    var appLock by remember { mutableStateOf(AppLockManager.isEnabled(context)) }
     var name by remember { mutableStateOf(snap.user?.name ?: "") }
     var tokenName by remember { mutableStateOf("") }
     var days by remember { mutableStateOf("30") }
@@ -307,6 +311,16 @@ fun SettingsPage(store: ConsoleStore) {
             snap.settings.recordPageViews,
         ) { value ->
             store.action(scope, "Setting saved") { store.call("settings", jobj("recordPageViews" to value)) }
+        }
+        Spacer(Modifier.height(10.dp))
+        CToggleRow(
+            "Biometric app lock",
+            "Ask for your fingerprint, face, or device PIN when the console returns from the background.",
+            appLock,
+        ) { value ->
+            appLock = value
+            AppLockManager.setEnabled(context, value)
+            store.notify(if (value) "App lock enabled" else "App lock disabled")
         }
     }
 

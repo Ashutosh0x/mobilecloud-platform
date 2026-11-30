@@ -62,20 +62,6 @@ export function validateSource(source: unknown): string {
   return source;
 }
 
-const noop = () => {};
-const sandboxConsole = Object.freeze({ log: noop, info: noop, warn: noop, error: noop, debug: noop });
-
-/** Deterministic, side-effect-free globals. Anything not listed is absent. */
-function globals(): Record<string, unknown> {
-  return {
-    console: sandboxConsole,
-    JSON, Math, Date, URL, URLSearchParams, TextEncoder, TextDecoder,
-    Array, Object, String, Number, Boolean, BigInt, Promise, Error, TypeError, RangeError, RegExp, Map, Set, WeakMap, WeakSet, Symbol,
-    isNaN, isFinite, parseInt, parseFloat, encodeURIComponent, decodeURIComponent,
-    structuredClone,
-  };
-}
-
 /** Errors thrown inside the vm belong to another realm, so `instanceof` is unreliable. */
 function describe(error: unknown): string {
   if (error instanceof Error) return error.message.slice(0, 300);
@@ -87,15 +73,6 @@ function describe(error: unknown): string {
 
 function isTimeout(error: unknown): boolean {
   return /timed out/i.test(describe(error));
-}
-
-function resolveHandler(exported: unknown, sandbox: Record<string, unknown>): ((req: unknown) => unknown) | null {
-  if (typeof exported === "function") return exported as (req: unknown) => unknown;
-  if (exported && typeof (exported as { handler?: unknown }).handler === "function") {
-    return (exported as { handler: (req: unknown) => unknown }).handler;
-  }
-  if (typeof sandbox.handler === "function") return sandbox.handler as (req: unknown) => unknown;
-  return null;
 }
 
 /** Normalises a handler's raw return value into the API response shape. */
@@ -134,13 +111,24 @@ export function normalizeResult(raw: unknown): Omit<FunctionResult, "durationMs"
 /** Runs [source] for [req]. Throws {@link FunctionError} on any failure. */
 export function runFunction(source: string, req: FunctionRequest): FunctionResult {
   validateSource(source);
-  const moduleObject = { exports: {} as unknown };
-  const sandbox: Record<string, unknown> = { ...globals(), module: moduleObject, exports: moduleObject.exports, __req: Object.freeze({ ...req }) };
-  // `codeGeneration` blocks `eval`/`new Function` inside the context (and Wasm),
-  // so a handler cannot compile its way out of the restricted globals.
-  const context = createContext(sandbox, { codeGeneration: { strings: false, wasm: false } });
+  // The context starts empty. Its intrinsics are created by the VM realm, not
+  // injected from the host: a host `Object` leaked through the sandbox gives
+  // user code `Object.constructor("return process")()`, which defeats the
+  // `codeGeneration` restriction. The request and module wrapper are also
+  // created *inside* the context (from a JSON literal) for the same reason.
+  const context = createContext({}, { codeGeneration: { strings: false, wasm: false } });
   const started = Date.now();
+  const requestJson = JSON.stringify(req ?? {})
+    .replace(/\u2028/g, "\\u2028")
+    .replace(/\u2029/g, "\\u2029");
+  const prelude = `
+    const console = Object.freeze({ log() {}, info() {}, warn() {}, error() {}, debug() {} });
+    const module = { exports: {} };
+    const exports = module.exports;
+    const __req = ${requestJson};
+  `;
   try {
+    new Script(prelude, { filename: "prelude.js" }).runInContext(context, { timeout: EXEC_TIMEOUT_MS });
     new Script(source, { filename: "handler.js" }).runInContext(context, { timeout: EXEC_TIMEOUT_MS });
   } catch (error) {
     if (isTimeout(error)) {
@@ -148,21 +136,27 @@ export function runFunction(source: string, req: FunctionRequest): FunctionResul
     }
     throw new FunctionError(422, `Function failed to load: ${describe(error)}`);
   }
-  const handler = resolveHandler(moduleObject.exports, sandbox);
-  if (!handler) throw new FunctionError(422, "Function must export a handler via module.exports or exports.handler");
-  // The handler body is where user code actually runs, so it must be bounded too:
-  // invoke it from inside the same context under the wall-clock timeout rather than
-  // calling it directly (a direct call would run unbounded and hang the server).
-  sandbox.__handler = handler;
+  // Resolve and invoke the handler entirely inside the realm. Passing a host
+  // function or host object back in would reopen the escape this avoids.
+  const invocation = `(() => {
+    const fn = (typeof module.exports === "function")
+      ? module.exports
+      : (module.exports && typeof module.exports.handler === "function")
+        ? module.exports.handler
+        : (typeof handler === "function" ? handler : null);
+    if (typeof fn !== "function") return undefined;
+    return fn(__req);
+  })()`;
   let result: unknown;
   try {
-    result = new Script("__handler(__req)").runInContext(context, { timeout: EXEC_TIMEOUT_MS });
+    result = new Script(invocation, { filename: "invoke.js" }).runInContext(context, { timeout: EXEC_TIMEOUT_MS });
   } catch (error) {
     if (isTimeout(error)) {
       throw new FunctionError(422, `Function exceeded the ${EXEC_TIMEOUT_MS} ms execution budget`);
     }
     throw new FunctionError(422, `Function threw: ${describe(error)}`);
   }
+  if (result === undefined) throw new FunctionError(422, "Function must export a handler via module.exports or exports.handler");
   if (result && (typeof result === "object" || typeof result === "function") && typeof (result as { then?: unknown }).then === "function") {
     throw new FunctionError(422, "Async handlers are not supported; return a value synchronously");
   }

@@ -921,19 +921,11 @@ class TerminalEmulator(
     }
 
     private fun handleClipboard(rest: String) {
-        val selector = rest.substringBefore(';')
-        val data = rest.substringAfter(';', "")
-        if (data == "?") {
-            val content = onClipboardRead?.invoke() ?: return
-            val encoded = Base64.getEncoder().encodeToString(content.toByteArray(Charsets.UTF_8))
-            onPtyReply?.invoke("\u001b]52;$selector;$encoded\u001b\\")
-            return
-        }
-        if (data.isEmpty()) return
-        val decoded = runCatching {
-            String(Base64.getDecoder().decode(data), Charsets.UTF_8)
-        }.getOrNull() ?: return
-        if (decoded.isNotEmpty()) onClipboardWrite?.invoke(decoded)
+        // OSC 52 lets any program writing to the PTY read the device clipboard
+        // (passwords, 2FA codes, wallet addresses) and silently overwrite it.
+        // The console does not expose that capability; use the explicit paste
+        // and copy controls in the terminal UI instead.
+        return
     }
 
     // ---------------------------------------------------------------------

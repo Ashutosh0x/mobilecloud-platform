@@ -109,6 +109,19 @@ fun ConsoleShell(store: ConsoleStore) {
     var diagnostics by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
+    androidx.activity.compose.BackHandler(
+        enabled = route != "/" || drawer || jump || notes || account || diagnostics,
+    ) {
+        when {
+            diagnostics -> diagnostics = false
+            account -> account = false
+            notes -> notes = false
+            jump -> jump = false
+            drawer -> drawer = false
+            route != "/" -> route = "/"
+        }
+    }
+
     val snap = store.snapshot
     val unread = snap?.notifications?.count { !it.read } ?: 0
 

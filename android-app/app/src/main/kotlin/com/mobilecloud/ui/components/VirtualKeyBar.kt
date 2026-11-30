@@ -188,7 +188,7 @@ private fun KeyCap(
     val shape = RoundedCornerShape(6.dp)
     Box(
         modifier = Modifier
-            .height(32.dp)
+            .height(44.dp)
             .clip(shape)
             .background(if (armed) Aurora.Accent.copy(alpha = 0.22f) else Aurora.CardAlt)
             .border(

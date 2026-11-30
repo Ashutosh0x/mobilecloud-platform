@@ -33,7 +33,7 @@ fun AppLockScreen(activity: FragmentActivity, onUnlocked: () -> Unit) {
     fun authenticate() {
         val biometricManager = BiometricManager.from(context)
         val authenticators =
-            BiometricManager.Authenticators.BIOMETRIC_WEAK or
+            BiometricManager.Authenticators.BIOMETRIC_STRONG or
                 BiometricManager.Authenticators.DEVICE_CREDENTIAL
         when (biometricManager.canAuthenticate(authenticators)) {
             BiometricManager.BIOMETRIC_SUCCESS -> {

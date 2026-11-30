@@ -213,7 +213,7 @@ export function createFurlPayOidcClient(config: FurlPayConfig, deps: RelyingPart
     /** Verifies a MobileCloud step-up token for one action and payload. */
     async verifyStepUpToken(
       stepUpToken: string,
-      expected: { action: string; payloadHash: string },
+      expected: { action: string; payloadHash: string; subject?: string },
     ): Promise<Record<string, unknown>> {
       const [headerPart, payloadPart, signaturePart] = stepUpToken.split(".");
       if (!headerPart || !payloadPart || !signaturePart) {
@@ -248,6 +248,12 @@ export function createFurlPayOidcClient(config: FurlPayConfig, deps: RelyingPart
       }
       if (typeof claims.exp !== "number" || claims.exp + CLOCK_SKEW_SEC <= current) {
         throw new FurlPayHttpError("token_expired", "The step-up token has expired");
+      }
+      if (typeof claims.sub !== "string" || !claims.sub) {
+        throw new FurlPayHttpError("invalid_step_up", "The step-up token has no subject");
+      }
+      if (expected.subject !== undefined && claims.sub !== expected.subject) {
+        throw new FurlPayHttpError("subject_mismatch", "The step-up token belongs to a different account");
       }
       return claims;
     },

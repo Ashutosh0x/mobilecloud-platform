@@ -421,3 +421,21 @@ test("the domain lifecycle keeps its three signals honest until DNS actually ver
   const remaining = await (await request("domains", "GET", undefined, auth)).json();
   assert.ok(!remaining.domains.some((row: { id: string }) => row.id === domain.id));
 });
+
+test("a password-only passkey registration cannot bypass two-factor authentication", async () => {
+  const db = openDb();
+  const userId = newId();
+  const email = `totp-${userId}@example.test`;
+  const password = "correct-horse-battery-staple";
+  db.prepare(
+    "INSERT INTO users (id, email, name, password_hash, role, plan, email_verified, created_at) VALUES (?, ?, 'TOTP user', ?, 'member', 'community', 1, ?)",
+  ).run(userId, email, hashPassword(password), Date.now());
+  db.prepare(
+    "INSERT INTO totp_enrollments (id, user_id, secret_sealed, enabled, created_at, confirmed_at) VALUES (?, ?, 'sealed', 1, ?, ?)",
+  ).run(newId(), userId, Date.now(), Date.now());
+
+  const response = await request("auth/passkey/register/begin", "POST", { email, password });
+  assert.equal(response.status, 403);
+  assert.equal(response.headers.getSetCookie().length, 0);
+  assert.match((await response.json()).error, /two-factor/i);
+});

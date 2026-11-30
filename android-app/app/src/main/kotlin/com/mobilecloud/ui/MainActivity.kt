@@ -2,6 +2,7 @@ package com.mobilecloud.ui
 
 import android.content.Intent
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -21,8 +22,11 @@ class MainActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Tokens, TOTP seeds and sign-in codes are shown in this console; keep
+        // them out of screenshots, screen recording and the recents thumbnail.
+        window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
         locked = AppLockManager.shouldLock(this)
-        approval = AuthRequestIntent.read(intent)
+        approval = AuthRequestIntent.read(this, intent)
         val consolePrefs = getSharedPreferences("mobilecloud_console", MODE_PRIVATE)
 
         setContent {
@@ -46,7 +50,7 @@ class MainActivity : FragmentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        approval = AuthRequestIntent.read(intent)
+        approval = AuthRequestIntent.read(this, intent)
     }
 
     override fun onStart() {

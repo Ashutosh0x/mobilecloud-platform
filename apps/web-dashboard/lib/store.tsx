@@ -362,6 +362,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     },
     logout: async () => {
       await request("auth/logout", { method: "POST" });
+      // A shared device must not retain any previously cached console shell.
+      if (typeof caches !== "undefined") {
+        await caches.keys().then((keys) => Promise.all(keys.map((key) => caches.delete(key)))).catch(() => undefined);
+      }
       refreshSequence.current += 1;
       realtime.reset();
       setState((s) => ({ ...empty, status: "anon", shell: s.shell }));

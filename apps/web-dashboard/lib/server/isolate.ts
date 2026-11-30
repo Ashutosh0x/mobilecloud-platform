@@ -60,28 +60,27 @@ process.stdin.on("end", () => {
   const req = payload.req;
   const timeoutMs = payload.timeoutMs;
   const maxOutputBytes = payload.maxOutputBytes;
-  const moduleObject = { exports: {} };
-  const sandbox = {
-    console: Object.freeze({ log: noop, info: noop, warn: noop, error: noop, debug: noop }),
-    JSON: JSON, Math: Math, Date: Date, URL: URL, URLSearchParams: URLSearchParams,
-    TextEncoder: TextEncoder, TextDecoder: TextDecoder,
-    Array: Array, Object: Object, String: String, Number: Number, Boolean: Boolean, BigInt: BigInt,
-    Promise: Promise, Error: Error, TypeError: TypeError, RangeError: RangeError, RegExp: RegExp,
-    Map: Map, Set: Set, WeakMap: WeakMap, WeakSet: WeakSet, Symbol: Symbol,
-    isNaN: isNaN, isFinite: isFinite, parseInt: parseInt, parseFloat: parseFloat,
-    encodeURIComponent: encodeURIComponent, decodeURIComponent: decodeURIComponent, structuredClone: structuredClone,
-    module: moduleObject, exports: moduleObject.exports, __req: Object.freeze(req)
-  };
+  // Do not inject host intrinsics. A host Object/Function in the sandbox lets
+  // user code do Object.constructor("return process")() and defeats vm.
+  const requestJson = JSON.stringify(req === undefined ? {} : req)
+    .replace(/\\u2028/g, "\\\\u2028")
+    .replace(/\\u2029/g, "\\\\u2029");
+  const context = createContext({}, { codeGeneration: { strings: false, wasm: false } });
   try {
-    const context = createContext(sandbox, { codeGeneration: { strings: false, wasm: false } });
+    const prelude = 'const console = Object.freeze({ log() {}, info() {}, warn() {}, error() {}, debug() {} });' +
+      ' const module = { exports: {} }; const exports = module.exports;' +
+      ' const __req = ' + requestJson + ';';
+    new Script(prelude, { filename: "prelude.js" }).runInContext(context, { timeout: timeoutMs });
     new Script(source, { filename: "handler.js" }).runInContext(context, { timeout: timeoutMs });
-    let handler = null;
-    if (typeof moduleObject.exports === "function") handler = moduleObject.exports;
-    else if (moduleObject.exports && typeof moduleObject.exports.handler === "function") handler = moduleObject.exports.handler;
-    else if (typeof sandbox.handler === "function") handler = sandbox.handler;
-    if (!handler) return reply({ ok: false, status: 422, message: "Function must export a handler via module.exports or exports.handler" });
-    sandbox.__handler = handler;
-    const value = new Script("__handler(__req)").runInContext(context, { timeout: timeoutMs });
+    const invocation = '(() => {' +
+      ' const fn = (typeof module.exports === "function") ? module.exports' +
+      ' : (module.exports && typeof module.exports.handler === "function") ? module.exports.handler' +
+      ' : (typeof handler === "function" ? handler : null);' +
+      ' if (typeof fn !== "function") return undefined;' +
+      ' return fn(__req);' +
+      ' })()';
+    const value = new Script(invocation, { filename: "invoke.js" }).runInContext(context, { timeout: timeoutMs });
+    if (value === undefined) return reply({ ok: false, status: 422, message: "Function must export a handler via module.exports or exports.handler" });
     if (value && (typeof value === "object" || typeof value === "function") && typeof value.then === "function") {
       return reply({ ok: false, status: 422, message: "Async handlers are not supported; return a value synchronously" });
     }

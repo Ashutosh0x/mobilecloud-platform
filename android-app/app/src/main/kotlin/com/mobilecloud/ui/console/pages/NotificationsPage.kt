@@ -7,8 +7,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -86,8 +84,8 @@ fun NotificationsPage(store: ConsoleStore) {
         }
     }
     Spacer(Modifier.height(12.dp))
-    LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        items(notices, key = { it.id }) { notice ->
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        notices.forEach { notice ->
             NoticeRow(notice, busy, onMarkRead = { mutate("notifications/${notice.id}", "PATCH") }, onDelete = { mutate("notifications/${notice.id}", "DELETE") })
         }
     }

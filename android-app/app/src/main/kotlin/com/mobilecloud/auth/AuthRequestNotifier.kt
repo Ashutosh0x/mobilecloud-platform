@@ -63,6 +63,7 @@ object AuthRequestNotifier {
                 .putExtra(AuthRequestIntent.EXTRA_BROWSER, request.browser)
                 .putExtra(AuthRequestIntent.EXTRA_SERVER, request.serverOrigin)
                 .putExtra(AuthRequestIntent.EXTRA_EXPIRES, request.expiresAt)
+                .putExtra(AuthRequestIntent.EXTRA_INTENT_TOKEN, AuthRequestIntent.token(context))
                 .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
@@ -123,6 +124,24 @@ object AuthRequestIntent {
     internal const val EXTRA_BROWSER = "browser"
     internal const val EXTRA_SERVER = "server"
     internal const val EXTRA_EXPIRES = "expires"
+    internal const val EXTRA_INTENT_TOKEN = "intent_token"
+
+    private const val PREFS = "auth_intent"
+    private const val KEY_TOKEN = "token"
+
+    /**
+     * App-private token that distinguishes a real notification tap from an
+     * external explicit intent. MainActivity is exported for the launcher, so
+     * an installed app can otherwise forge an approval request.
+     */
+    fun token(context: Context): String {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val existing = prefs.getString(KEY_TOKEN, null)
+        if (existing != null) return existing
+        val created = java.util.UUID.randomUUID().toString()
+        prefs.edit().putString(KEY_TOKEN, created).apply()
+        return created
+    }
 
     /**
      * Reads a ticket from [intent], or null when the intent is not an approval
@@ -132,8 +151,11 @@ object AuthRequestIntent {
      * malformed extras — wrong type, bad challenge, non-https server — are
      * rejected here.
      */
-    fun read(intent: Intent): LoginApprovalRequest? {
+    fun read(context: Context, intent: Intent): LoginApprovalRequest? {
         if (intent.action != ACTION) return null
+        val expected = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_TOKEN, null)
+        val supplied = intent.getStringExtra(EXTRA_INTENT_TOKEN)
+        if (expected.isNullOrEmpty() || supplied != expected) return null
         return runCatching {
             val challenge = intent.getStringExtra(EXTRA_CHALLENGE) ?: return@runCatching null
             val code = intent.getStringExtra(EXTRA_CHALLENGE_CODE) ?: return@runCatching null

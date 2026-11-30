@@ -39,6 +39,8 @@ export type PasskeyConfig = {
   rpName: string;
   /** Expected `clientDataJSON.origin`, e.g. `https://console.example.com`. */
   origin: string;
+  /** SHA-256 APK signing-certificate hashes allowed as Android origins. */
+  androidApkHashes?: string[];
 };
 
 export type RegistrationOptions = {
@@ -219,6 +221,7 @@ function verifyClientData(
   expectedType: "webauthn.create" | "webauthn.get",
   expectedChallengeHash: string,
   expectedOrigin: string,
+  androidApkHashes: string[] = [],
 ): Buffer {
   const bytes = decodeClientData(raw);
   let parsed: { type?: unknown; challenge?: unknown; origin?: unknown };
@@ -234,9 +237,15 @@ function verifyClientData(
   }
   if (typeof parsed.origin !== "string") throw new PasskeyError(400, "The authenticator returned no origin.");
   // An Android app calling Credential Manager reports an app attestation
-  // origin instead of the web origin. Anything else must match exactly.
+  // origin instead of the web origin. Only the explicitly configured signing
+  // certificate hashes are accepted; an app cannot self-assert its identity.
   const androidOrigin = parsed.origin.startsWith("android:apk-key-hash:");
-  if (!androidOrigin && parsed.origin !== expectedOrigin) {
+  if (androidOrigin) {
+    const hash = parsed.origin.slice("android:apk-key-hash:".length);
+    if (!androidApkHashes.includes(hash) && !androidApkHashes.includes(hash.toLowerCase())) {
+      throw new PasskeyError(400, "That Android app is not an approved passkey origin.");
+    }
+  } else if (parsed.origin !== expectedOrigin) {
     throw new PasskeyError(400, "That request came from a different origin.");
   }
   return sha256(bytes);
@@ -434,7 +443,7 @@ export function finishRegistration(
   const credential = readCredential(input.credential);
   const clientDataJSON = credential.response.clientDataJSON;
   if (typeof clientDataJSON !== "string") throw new PasskeyError(400, "The authenticator returned no client data.");
-  const clientDataHash = verifyClientData(clientDataJSON, "webauthn.create", challenge.challengeHash, challenge.origin);
+  const clientDataHash = verifyClientData(clientDataJSON, "webauthn.create", challenge.challengeHash, challenge.origin, config.androidApkHashes);
 
   const attestationObject = credential.response.attestationObject;
   if (typeof attestationObject !== "string") throw new PasskeyError(400, "The authenticator returned no attestation.");
@@ -474,6 +483,16 @@ export function finishRegistration(
   const transports = Array.isArray(credential.response.transports)
     ? credential.response.transports.filter((entry) => typeof entry === "string").slice(0, 8)
     : [];
+
+  // A credential id belongs to exactly one account. Re-registering the same
+  // id may refresh the owner's key, but must never let another account claim
+  // it: the old upsert did exactly that and could strand a passkey-only user.
+  const existing = db.prepare("SELECT user_id FROM credentials WHERE id = ?").get(credentialId) as
+    | { user_id: string }
+    | undefined;
+  if (existing && existing.user_id !== challenge.userId) {
+    throw new PasskeyError(409, "That passkey is already registered to another account.");
+  }
 
   tx(db, () => {
     db.prepare(
@@ -536,7 +555,11 @@ export function beginAuthentication(
     deviceName: input.deviceName ?? null,
     devicePlatform: input.devicePlatform ?? null,
   });
-  const allowCredentials = credentialIds.map((id) => ({ type: "public-key", id }));
+  // Always use a discoverable-credential ceremony. Returning the account's
+  // credential ids made login/begin an unauthenticated enumeration oracle and
+  // fed the credential-reparenting attack; the authenticator can still select
+  // the right passkey for this RP without a server-supplied list.
+  const allowCredentials: { type: "public-key"; id: string }[] = [];
   return {
     challenge_id: challengeId,
     publicKey: {
@@ -570,7 +593,7 @@ export function finishAuthentication(
   if (typeof clientDataJSON !== "string" || typeof authenticatorData !== "string" || typeof signature !== "string") {
     throw new PasskeyError(400, "The authenticator returned an incomplete assertion.");
   }
-  const clientDataHash = verifyClientData(clientDataJSON, "webauthn.get", challenge.challengeHash, challenge.origin);
+  const clientDataHash = verifyClientData(clientDataJSON, "webauthn.get", challenge.challengeHash, challenge.origin, config.androidApkHashes);
 
   const authData = Buffer.from(authenticatorData, "base64url");
   const parsed = parseAuthenticatorData(authData);

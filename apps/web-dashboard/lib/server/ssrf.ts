@@ -137,6 +137,11 @@ export function isPrivateAddress(address: string): boolean {
   if ((first & 0xfe) === 0xfc) return true;                    // fc00::/7 unique local
   if (first === 0xfe && (second & 0xc0) === 0x80) return true;  // fe80::/10 link-local
   if (first === 0xff) return true;                             // ff00::/8 multicast
+  // IPv6 forms that embed an IPv4 address and can bypass the v4 checks when a
+  // 6to4/Teredo route exists.
+  if (first === 0x20 && second === 0x02) return true;          // 2002::/16 6to4
+  if (first === 0x20 && second === 0x01 && bytes[2] === 0x00 && bytes[3] === 0x00) return true; // 2001::/32 Teredo
+  if (first === 0x20 && second === 0x01 && bytes[2] === 0x0d && bytes[3] === 0xb8) return true; // 2001:db8::/32 documentation
   // ::ffff:0:0/96 - an IPv4 address in disguise.
   if (isZero(0, 10) && bytes[10] === 0xff && bytes[11] === 0xff) {
     return isPrivateAddress(bytes.slice(12).join("."));

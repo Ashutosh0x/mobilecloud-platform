@@ -187,15 +187,23 @@ fun TotpSetupPanel(store: ConsoleStore) {
                 CButton(
                     text = "Open authenticator with this account",
                     onClick = {
-                        try {
-                            context.startActivity(
-                                android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(uri))
-                                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
-                            )
-                        } catch (_: Exception) {
-                            message = "No authenticator app handles otpauth links — enter the secret manually below."
+                        // The URI contains the shared TOTP secret. Only a
+                        // canonical otpauth/totp URI may leave the app.
+                        if (!uri.startsWith("otpauth://totp/")) {
+                            message = "The server returned an invalid authenticator link."
                             failed = true
+                        } else {
+                            try {
+                                context.startActivity(
+                                    android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(uri))
+                                        .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
+                                )
+                            } catch (_: Exception) {
+                                message = "No authenticator app handles otpauth links - enter the secret manually below."
+                                failed = true
+                            }
                         }
+                    },
                     },
                     kind = BtnKind.GHOST,
                     enabled = !busy,

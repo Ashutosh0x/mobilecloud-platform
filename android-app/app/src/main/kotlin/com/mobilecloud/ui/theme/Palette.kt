@@ -49,8 +49,8 @@ object Aurora {
 
     val TextHi = Color(0xFFFFFFFF)        // --text
     val TextMid = Color(0xFF9CA3AF)       // --muted
-    val TextLow = Color(0xFF6B7280)       // --faint
-    val TextFaint = Color(0xFF52525B)     // subtle footnotes
+    val TextLow = Color(0xFF9CA3AF)       // --faint
+    val TextFaint = Color(0xFF8B8B99)     // subtle footnotes
     val ChipBg = Color(0xFF1A1A25)        // --elevated / hover
     val ChipText = Color(0xFFFFFFFF)      // --text
     val Track = Color(0xFF22222C)         // --divider

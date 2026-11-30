@@ -70,3 +70,10 @@ test("stored source is bounded and must be a non-empty string", () => {
   assert.throws(() => validateSource("   "), (error: unknown) => error instanceof FunctionError && error.status === 400);
   assert.throws(() => validateSource("x".repeat(MAX_SOURCE_BYTES + 1)), (error: unknown) => error instanceof FunctionError && error.status === 413);
 });
+
+test("the host constructor escape is blocked after removing host intrinsics", () => {
+  assert.throws(
+    () => runFunction('module.exports = () => ({ escaped: typeof Object.constructor("return process")() });', req),
+    (error: unknown) => error instanceof FunctionError && error.status === 422,
+  );
+});

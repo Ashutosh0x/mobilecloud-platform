@@ -1,5 +1,6 @@
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { existsSync, mkdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { isIP } from "node:net";
 import { join } from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { CSRF_COOKIE, CSRF_HEADER } from "../csrf.ts";
@@ -650,8 +651,24 @@ async function parameters(req: Request, maxBytes = 16 * 1024): Promise<Record<st
   const type = req.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
   if (type !== "application/x-www-form-urlencoded") return body(req, maxBytes);
   if (Number(req.headers.get("content-length")) > maxBytes) throw new RequestError(413, "Request body is too large");
-  const text = await req.text();
-  if (Buffer.byteLength(text, "utf8") > maxBytes) throw new RequestError(413, "Request body is too large");
+  // Stream with a hard cap; req.text() would allocate the whole body first and
+  // let an unauthenticated token request exhaust memory before the check.
+  const reader = req.body?.getReader();
+  const chunks: Uint8Array[] = [];
+  let length = 0;
+  if (reader) {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      length += value.byteLength;
+      if (length > maxBytes) {
+        void reader.cancel().catch(() => undefined);
+        throw new RequestError(413, "Request body is too large");
+      }
+      chunks.push(value);
+    }
+  }
+  const text = Buffer.concat(chunks, length).toString("utf8");
   const result: Record<string, unknown> = {};
   for (const [key, value] of new URLSearchParams(text)) {
     if (key in result) throw new RequestError(400, `The ${key} parameter appears more than once`);
@@ -873,7 +890,7 @@ async function route(req: Request, parts: string[], requestId: string): Promise<
       credentialType: "password",
       timezone: userTimezone(db, row.id),
     });
-    if (risk.action === "block") {
+    if (risk.action === "block" || risk.action === "require_additional_factor") {
       logAuthEvent(db, {
         userId: row.id,
         eventType: "auth.login.failed",
@@ -882,11 +899,16 @@ async function route(req: Request, parts: string[], requestId: string): Promise<
         ipAddress: requestIp(req),
         geo: geoFor(requestIp(req)),
         outcome: "suspicious",
-        failureReason: "risk_blocked",
+        failureReason: risk.action === "block" ? "risk_blocked" : "risk_step_up_required",
         riskScore: risk.riskScore,
         metadata: { factors: risk.factors },
       });
-      throw new RequestError(403, "This sign-in was blocked because it did not look like your usual sign-in.");
+      throw new RequestError(
+        403,
+        risk.action === "block"
+          ? "This sign-in was blocked because it did not look like your usual sign-in."
+          : "Additional verification is required for this sign-in. Sign in from a trusted device or use a passkey.",
+      );
     }
     // A self-registered account that never confirmed its address cannot sign
     // in. The code the registration flow sent is still live; the console
@@ -1385,11 +1407,12 @@ async function route(req: Request, parts: string[], requestId: string): Promise<
       const password = str(input.password);
       if (!emailInput || !password) throw new RequestError(401, "Sign in, or prove the account with its password, to add a passkey.");
       throttle("passkey-register", emailInput, 6);
-      const row = db.prepare("SELECT id, email, name, password_hash, active FROM users WHERE email = ?").get(emailInput) as
-        { id: string; email: string; name: string; password_hash: string; active: number } | undefined;
+      const row = db.prepare("SELECT id, email, name, password_hash, active, locked_until FROM users WHERE email = ?").get(emailInput) as
+        { id: string; email: string; name: string; password_hash: string; active: number; locked_until: number | null } | undefined;
       const stored = row?.password_hash.includes(":") ? row.password_hash : `${"0".repeat(32)}:${"0".repeat(64)}`;
       if (!row || !verifyPassword(password, stored) || isRetiredPassword(password) || row.active !== 1) {
         logAuthEvent(db, {
+          userId: row?.id ?? null,
           eventType: "auth.login.failed",
           clientType: "android",
           credentialType: "password",
@@ -1399,6 +1422,16 @@ async function route(req: Request, parts: string[], requestId: string): Promise<
           failureReason: "invalid_credentials",
         });
         throw new RequestError(401, "Email or password is wrong");
+      }
+      // Passkey registration must not become a second, weaker login path.
+      // A password-only bootstrap is refused when the account is locked or has
+      // a second factor; the caller must complete the normal login first and
+      // add the passkey from the authenticated settings screen.
+      if (row.locked_until && row.locked_until > Date.now()) {
+        throw new RequestError(429, "Too many failed attempts. Sign in again later, or use an existing passkey.");
+      }
+      if (totpRequired(db, row.id)) {
+        throw new RequestError(403, "This account uses two-factor authentication. Sign in with your authenticator, then add a passkey from Settings.");
       }
       userId = row.id;
       email = row.email;
@@ -1442,6 +1475,7 @@ async function route(req: Request, parts: string[], requestId: string): Promise<
   if (method === "POST" && parts[0] === "auth" && parts[1] === "passkey" && parts[2] === "login" && parts[3] === "begin") {
     const input = await body(req, 8 * 1024);
     const email = str(input.email).toLowerCase() || null;
+    throttle("passkey-login", email ?? "discoverable", 20);
     const options = beginAuthentication(db, passkeyConfig(req), {
       email,
       deviceName: str(input.deviceName) || null,
@@ -1481,7 +1515,7 @@ async function route(req: Request, parts: string[], requestId: string): Promise<
       credentialType: "passkey",
       timezone: userTimezone(db, signed.userId),
     });
-    if (risk.action === "block") {
+    if (risk.action === "block" || risk.action === "require_additional_factor") {
       logAuthEvent(db, {
         userId: signed.userId,
         eventType: "auth.login.failed",
@@ -1490,11 +1524,16 @@ async function route(req: Request, parts: string[], requestId: string): Promise<
         ipAddress: ip,
         geo,
         outcome: "suspicious",
-        failureReason: "risk_blocked",
+        failureReason: risk.action === "block" ? "risk_blocked" : "risk_step_up_required",
         riskScore: risk.riskScore,
         metadata: { factors: risk.factors },
       });
-      throw new RequestError(403, "This sign-in was blocked because it did not look like your usual sign-in.");
+      throw new RequestError(
+        403,
+        risk.action === "block"
+          ? "This sign-in was blocked because it did not look like your usual sign-in."
+          : "Additional verification is required for this sign-in. Use the device that already holds this passkey.",
+      );
     }
     const deviceName = str(input.deviceName) || "Android device";
     const devicePlatform = str(input.devicePlatform) || "android";
@@ -1627,6 +1666,13 @@ async function route(req: Request, parts: string[], requestId: string): Promise<
   }
 
   if (method === "GET" && parts[0] === "auth" && parts[1] === "qr-login" && parts[2] && !parts[3]) {
+    // A browser fetch is same-origin. Refuse a cross-site top-level navigation:
+    // otherwise an attacker can hand a victim a poll URL and set a session for
+    // the attacker's account (login CSRF / session fixation).
+    const fetchSite = req.headers.get("sec-fetch-site");
+    if (fetchSite === "cross-site" || fetchSite === "same-site") {
+      throw new RequestError(403, "This sign-in response must be collected by the browser that started it.");
+    }
     const pollSecret = new URL(req.url).searchParams.get("poll") ?? "";
     let state;
     try {
@@ -2208,7 +2254,10 @@ async function route(req: Request, parts: string[], requestId: string): Promise<
     const input = await parameters(req, 8 * 1024);
     const basic = clientCredentials(req);
     try {
-      requireClient(db, basic?.id || str(input.client_id), basic?.secret ?? (str(input.client_secret) || null));
+      const client = requireClient(db, basic?.id || str(input.client_id), basic?.secret ?? (str(input.client_secret) || null));
+      // RFC 7662 expects client authentication. A public client has no secret
+      // to prove, so it must not use introspection as an arbitrary-token oracle.
+      if (client.public) throw new OAuthError(401, "invalid_client", "Only a confidential client may introspect tokens.");
     } catch (error) {
       if (error instanceof OAuthError) {
         return {
@@ -2273,6 +2322,11 @@ async function route(req: Request, parts: string[], requestId: string): Promise<
   if ((method === "GET" || method === "POST") && parts[0] === "oauth" && parts[1] === "logout") {
     const input: Record<string, unknown> =
       method === "GET" ? Object.fromEntries(new URL(req.url).searchParams) : await parameters(req, 8 * 1024);
+    // RP-initiated logout is a GET by specification, but the destructive
+    // "all sessions" extension must not be triggerable by a top-level link.
+    if (method === "GET" && (str(input.all) === "1" || str(input.all) === "true")) {
+      return { response: json({ error: "Use POST to sign out every session." }, 405), status: 405, owner: null };
+    }
     const auth = authenticate(req, db);
     const hint = str(input.id_token_hint);
     const claims = hint ? decodeJwtPayload(hint) : null;
@@ -2429,6 +2483,11 @@ async function route(req: Request, parts: string[], requestId: string): Promise<
           return { response: scimResponse(result.body, result.status), status: result.status, owner: writer.ownerId };
         }
         if (method === "DELETE" && id) {
+          // A SCIM token must not be able to delete the account that issued
+          // it (or the last owner) out from under the deployment.
+          if (id === writer.ownerId) {
+            return { response: scimResponse(scimError(403, "A SCIM token cannot delete its own owner."), 403), status: 403, owner: writer.ownerId };
+          }
           const removed = deleteUser(db, id);
           return removed
             ? { response: scimResponse(null, 204), status: 204, owner: writer.ownerId }
@@ -2855,6 +2914,7 @@ async function route(req: Request, parts: string[], requestId: string): Promise<
   if (key === "GET usage") return { response: json(collectUsage(db, owner, user.plan)), status: 200, owner };
   if (key === "GET por") return { response: json(porState(db, owner)), status: 200, owner };
   if (key === "POST por") {
+    if (role !== "owner") throw new RequestError(403, "Only an account owner may publish a reserve attestation.");
     // Ingestion for the (external) attestor: it publishes the por-kernel output
     // verbatim. The control plane never computes a reserve ratio itself.
     const porInput = await body(req);
@@ -3021,7 +3081,9 @@ async function route(req: Request, parts: string[], requestId: string): Promise<
     return {
       response: json({
         enabled: builder.enabled,
-        baseUrl: builder.url,
+        // The internal engine address is operator-only; a viewer/member has no
+        // reason to learn the control plane's loopback topology.
+        baseUrl: role === "owner" ? builder.url : "",
         reachable,
         detail: builder.enabled
           ? reachable ? "The engine is reachable." : "The engine is configured but did not answer its health probe."
@@ -3737,6 +3799,7 @@ async function route(req: Request, parts: string[], requestId: string): Promise<
   }
 
   if (key === "POST billing") {
+    if (role !== "owner") throw new RequestError(403, "Only an account owner may change the plan.");
     const plan = str((await body(req)).plan);
     if (!["community", "mesh", "hardware"].includes(plan)) return { response: json({ error: "Unknown plan" }, 400), status: 400, owner };
     tx(db, () => {
@@ -3770,6 +3833,7 @@ async function route(req: Request, parts: string[], requestId: string): Promise<
   }
 
   if (key === "POST firewall") {
+    if (role !== "owner") throw new RequestError(403, "Only an account owner may create firewall rules.");
     const input = await body(req);
     const name = str(input.name).slice(0, 80);
     const action = str(input.action);
@@ -3801,6 +3865,7 @@ async function route(req: Request, parts: string[], requestId: string): Promise<
     return { response: json({ ok: true }), status: 201, owner };
   }
   if (method === "PATCH" && parts[0] === "firewall" && parts[1] && parts[1] !== "traffic") {
+    if (role !== "owner") throw new RequestError(403, "Only an account owner may change firewall rules.");
     const input = await body(req);
     if (input.move === "up" || input.move === "down") {
       const rows = db.prepare(
@@ -3883,6 +3948,7 @@ async function route(req: Request, parts: string[], requestId: string): Promise<
     return { response: json({ ok: true, enabled: on, priority: priority ?? null }), status: 200, owner };
   }
   if (method === "DELETE" && parts[0] === "firewall" && parts[1] && parts[1] !== "traffic") {
+    if (role !== "owner") throw new RequestError(403, "Only an account owner may delete firewall rules.");
     const existing = db.prepare("SELECT name FROM firewall_rules WHERE owner_id = ? AND id = ?").get(owner, parts[1]) as
       | { name: string }
       | undefined;
@@ -4173,7 +4239,7 @@ async function route(req: Request, parts: string[], requestId: string): Promise<
  * when there is one, so a request cannot talk the server into accepting a
  * passkey for somebody else's site.
  */
-function passkeyConfig(req: Request): { rpId: string; rpName: string; origin: string } {
+function passkeyConfig(req: Request): { rpId: string; rpName: string; origin: string; androidApkHashes: string[] } {
   const policy = originPolicy();
   // The expected client origin is the origin the browser is actually on, but
   // only when the operator approved it. An unapproved origin cannot become the
@@ -4187,17 +4253,24 @@ function passkeyConfig(req: Request): { rpId: string; rpName: string; origin: st
   if (!rpId) {
     throw new RequestError(503, "MOBILECLOUD_WEBAUTHN_RP_ID must be a bare hostname of this console or one of its parent domains.");
   }
-  return { rpId, rpName: "MobileCloud", origin };
+  // Android Credential Manager reports `android:apk-key-hash:<sha256>`. Only
+  // operator-pinned certificate hashes are accepted as an app origin.
+  const androidApkHashes = (process.env.MOBILECLOUD_ANDROID_APK_HASHES ?? "")
+    .split(",")
+    .map((value) => value.trim().replace(/^sha256\//i, ""))
+    .filter((value) => /^[A-Za-z0-9_-]{43}$/.test(value) || /^[a-fA-F0-9]{64}$/.test(value))
+    .map((value) => (value.length === 64 ? value.toLowerCase() : value));
+  return { rpId, rpName: "MobileCloud", origin, androidApkHashes };
 }
 
 /** The address a request came from, when the deployment can be trusted for it. */
 function requestIp(req: Request): string | null {
-  const forwarded = req.headers.get("x-forwarded-for");
-  if (forwarded) {
-    const first = forwarded.split(",")[0]?.trim();
-    if (first && first.length <= 64) return first;
-  }
-  return req.headers.get("x-real-ip")?.slice(0, 64) ?? null;
+  // Identity/risk decisions use one dedicated header set by a trusted ingress.
+  // Never accept a caller-controlled X-Forwarded-For/X-Real-IP here: doing so
+  // lets an attacker erase new-IP/new-country risk factors and poison audit.
+  if (process.env.MOBILECLOUD_TRUST_PROXY !== "1") return null;
+  const address = req.headers.get("x-mobilecloud-client-ip")?.trim() ?? "";
+  return isIP(address) ? address : null;
 }
 
 /**
@@ -4208,6 +4281,10 @@ function requestIp(req: Request): string | null {
  * cannot lock an account out and a distributed attempt cannot spread over it.
  */
 function lockIfRepeatedFailures(db: DatabaseSync, userId: string): void {
+  const current = db.prepare("SELECT locked_until FROM users WHERE id = ?").get(userId) as { locked_until: number | null } | undefined;
+  // Do not extend an active lockout: otherwise one attempt every 14 minutes
+  // can keep the legitimate owner locked out indefinitely.
+  if (current?.locked_until && current.locked_until > Date.now()) return;
   const failures = db.prepare(
     "SELECT COUNT(*) AS n FROM auth_events WHERE user_id = ? AND event_type = 'auth.login.failed' AND created_at > ?",
   ).get(userId, Date.now() - 15 * 60_000) as { n: number };
