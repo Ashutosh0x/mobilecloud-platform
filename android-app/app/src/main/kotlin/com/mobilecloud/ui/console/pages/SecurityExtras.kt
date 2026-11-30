@@ -204,7 +204,6 @@ fun TotpSetupPanel(store: ConsoleStore) {
                             }
                         }
                     },
-                    },
                     kind = BtnKind.GHOST,
                     enabled = !busy,
                 )
