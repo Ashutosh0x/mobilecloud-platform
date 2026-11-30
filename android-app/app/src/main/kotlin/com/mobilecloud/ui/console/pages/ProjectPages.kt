@@ -19,6 +19,7 @@ import androidx.compose.material.icons.filled.Smartphone
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -59,6 +60,8 @@ import com.mobilecloud.ui.console.jobj
 import com.mobilecloud.ui.console.statusTone
 import com.mobilecloud.ui.theme.AppFonts
 import com.mobilecloud.ui.theme.Aurora
+import kotlinx.coroutines.delay
+import org.json.JSONObject
 
 private val RANGES = listOf("1h", "24h", "7d", "30d")
 
@@ -479,6 +482,8 @@ fun BuildsPage(store: ConsoleStore) {
 
     PageHead("Web builds", "Requests are recorded, but this console does not execute builds. Android builds and cache purges are not supported here.")
     Spacer(Modifier.height(12.dp))
+    GitHubBuildCard(store)
+    Spacer(Modifier.height(12.dp))
     CPanel(title = "Request a web build") {
         if (projects.isEmpty()) {
             CEmpty("Add a project with an HTTPS repository to record a build request.")
@@ -522,6 +527,48 @@ fun BuildsPage(store: ConsoleStore) {
                     Text("${b.project} Â· ${b.target} Â· ${b.status}", color = Aurora.TextHi, fontSize = 12.sp)
                     Text("${b.note} Â· ${ctime(b.createdAt)}", color = Aurora.TextMid, fontSize = 11.sp)
                 }
+            }
+        }
+    }
+}
+
+/** Real GitHub Actions runs; this is not a local build record and never invents a status. */
+@Composable
+private fun GitHubBuildCard(store: ConsoleStore) {
+    var run by remember { mutableStateOf<JSONObject?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(store) {
+        while (true) {
+            runCatching { store.client.request("deployments/github") }
+                .onSuccess { data ->
+                    run = data.optJSONArray("runs")?.optJSONObject(0)
+                    error = null
+                }
+                .onFailure { error = it.message ?: "GitHub Actions is unavailable." }
+            delay(15_000)
+        }
+    }
+    CPanel(title = "GitHub Actions") {
+        val current = run
+        when {
+            error != null -> Hint(error!!)
+            current == null -> Hint("Reading the latest GitHub Actions run…")
+            else -> {
+                Text(
+                    "${current.optString("name")} #${current.optInt("runNumber")} · ${current.optString("status")}" +
+                        (current.optString("conclusion").takeIf { it.isNotBlank() }?.let { " / $it" } ?: ""),
+                    color = Aurora.TextHi, fontSize = 12.sp,
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "${current.optString("branch")} · ${current.optString("sha").take(7)} · ${current.optString("commit")}",
+                    color = Aurora.TextMid, fontSize = 11.sp,
+                )
+                val jobs = current.optJSONArray("jobs")
+                Text(
+                    if (jobs == null || jobs.length() == 0) "Jobs are not available yet." else "${jobs.length()} job(s) reported",
+                    color = Aurora.TextMid, fontSize = 11.sp,
+                )
             }
         }
     }

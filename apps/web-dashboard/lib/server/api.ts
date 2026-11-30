@@ -19,6 +19,7 @@ import { dnshubRoute, HubError as DnsHubError } from "./dnshub.ts";
 import { collectChainHealth } from "./chain-monitor.ts";
 import { collectAnalytics, collectHost, collectMetrics } from "./metrics.ts";
 import { collectSubsystems } from "./health.ts";
+import { readGithubDeployments } from "./github-deploy.ts";
 import {
   approvedRequestOrigin,
   effectiveOrigin,
@@ -3008,6 +3009,10 @@ async function route(req: Request, parts: string[], requestId: string): Promise<
     });
     log(owner, "warn", "projects", `deleted ${parts[1]}`);
     return { response: json({ ok: true }), status: 200, owner };
+  }
+
+  if (key === "GET deployments/github") {
+    return { response: json(await readGithubDeployments()), status: 200, owner };
   }
 
   if (key === "POST deployments") {

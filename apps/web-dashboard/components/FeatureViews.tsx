@@ -12,6 +12,7 @@ import { ClientTime, Duration } from "./Time";
 import { DomainAnnouncer, DomainDnsCard, SignalTiles, StatusPill } from "./DomainDnsCard";
 import { TimeseriesChart } from "./UiKit";
 import { TrafficBoard } from "./PlatformViews";
+import { GithubDeployments } from "./GithubDeployments";
 
 function useFiltered<T>(rows: T[], pick: (row: T) => string) {
   const { state } = useCloud();
@@ -150,6 +151,7 @@ export function DeploymentsView() {
           onValueChange={setStatus}
         />
       </header>
+      <GithubDeployments />
       <article className="panel">
         <table className="table">
           <thead><tr><th>PROJECT</th><th>STATUS</th><th>WHEN</th><th>NOTE</th></tr></thead>
