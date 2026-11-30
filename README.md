@@ -867,6 +867,7 @@ The manifest seals the 26 regression snapshots, the contract sources, the crate 
 | [FEATURE-REPORT.md](docs/FEATURE-REPORT.md) | Verified inventory of every claimed system and feature — implemented vs UI-only vs absent |
 | [FEATURE-STATUS.md](docs/FEATURE-STATUS.md) | Generated feature-status table; `features/status.json` is the source of truth |
 | [AUDIT-REMEDIATION-2026-11.md](docs/AUDIT-REMEDIATION-2026-11.md) | Priority-tier audit remediation: what is fixed, partial or still open |
+| [SECURITY-UX-AUDIT-2026-12-01.md](docs/SECURITY-UX-AUDIT-2026-12-01.md) | Android + web security/UX audit: 1 critical, 9 high and the full medium/low register |
 | [PASSKEYS-BIOMETRICS.md](docs/PASSKEYS-BIOMETRICS.md) | Passkey registration/sign-in, conditional UI, passkey management, WebAuthn payment step-up, domain-binding files and platform gaps |
 | [IMPLEMENTATION_AUDIT.md](docs/IMPLEMENTATION_AUDIT.md) | Phase 0 repository audit: component inventory, executed test baseline, and the honest list of absent subsystems |
 | [IMPLEMENTATION_ROADMAP.md](docs/IMPLEMENTATION_ROADMAP.md) | The 12-phase engineering program with per-phase status, acceptance criteria, and the architecture decision record |

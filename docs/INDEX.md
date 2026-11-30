@@ -86,6 +86,7 @@ on testnet on 2026-11-21 — including live rejections of six attack classes.
 | [FEATURE-REPORT.md](FEATURE-REPORT.md) | Verified feature-system inventory + cross-client execution audit (operational vs limited vs record-only vs mock vs absent) |
 | [FEATURE-STATUS.md](FEATURE-STATUS.md) | Generated component status table; `features/status.json` is authoritative |
 | [AUDIT-REMEDIATION-2026-11.md](AUDIT-REMEDIATION-2026-11.md) | Priority-tier audit remediation status: fixed, partial and open findings |
+| [SECURITY-UX-AUDIT-2026-12-01.md](SECURITY-UX-AUDIT-2026-12-01.md) | Full Android + web security/UX audit with file-level evidence and remediation order |
 | [PASSKEYS-BIOMETRICS.md](PASSKEYS-BIOMETRICS.md) | Passkeys, conditional UI, biometric step-up, app/domain binding and platform gaps |
 | [IMPLEMENTATION_AUDIT.md](IMPLEMENTATION_AUDIT.md) | Phase 0 repository audit: component inventory, executed test baseline, and the honest list of absent subsystems |
 | [IMPLEMENTATION_ROADMAP.md](IMPLEMENTATION_ROADMAP.md) | The 12-phase engineering program with per-phase status, acceptance criteria, and the architecture decision record |
