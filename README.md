@@ -83,6 +83,7 @@ The web console and the Android app are two synchronized clients of one backend:
 | Sovereign DNS authority | **Built, tested, not deployed.** `dns-authority/` (`mc-dns-authority`) is a self-contained authoritative DNS server: a hand-rolled RFC 1035/3596/2782/6844 wire codec with name compression, zone and record storage, authoritative resolution (REFUSED for zones we do not own; NODATA and NXDOMAIN are distinct and both carry a SOA), GeoDNS PoP selection for `proxied` A records, a Cloudflare-shaped management API on `:8053`, UDP/TCP DNS listeners on `:53`, and Prometheus counters. 66 unit tests, including a live loopback UDP round-trip. **Hardened:** the management API refuses to start on a non-loopback address without `MC_DNS_API_TOKEN` — it can create and delete zones, so it is never an open control plane; `ANY` is answered minimally per RFC 8482; a per-client-address limiter bounds the queries one address may make; the TCP listener caps concurrent connections and closes idle ones; the synthesised SOA's serial changes only when the zone changes; and CAA matching follows RFC 8659. **Not done:** DNSSEC signing, zone transfer (AXFR/IXFR), BGP/Anycast announcement, a replicated store, and any production traffic. `furlpay.com` is still served by the third-party DNS provider until a zone is deliberately cut over. |
 | Continuous integration | **Working, and pinned.** Every GitHub Action — first-party and third-party — is pinned to a full commit SHA with the tag in a comment, so a moved tag cannot run code in a job. Every job declares the least `permissions` it needs. The Rust job runs `cargo test --workspace`, so every crate is covered; the four that were never in the matrix (`dns-authority`, `fleet-mesh`, `cli` and `cert-engine`) are now. The integrity manifest is regenerated in the same commit as the files it covers, and the feature-status, competitor-radar and documentation-link checks all run on every push. |
 | Certificate engine | **Library only.** `cert-engine/` (`mc-cert-engine`) holds the RFC 8555 primitives — account keys, JWK thumbprints, the directory document, and the DNS-01/HTTP-01 challenge derivation — behind an `AcmeClient` trait. It is now a workspace member, so its 21 tests run in CI; before this it had no library root and had never been compiled at all. Its own test caught a real bug the moment it could run: the registrable zone was derived from the *challenge record name*, so a zone-less host such as `localhost` looked registrable and the `_acme-challenge` record would have landed in the wrong place. **Not done:** there is no live ACME transport, no daemon, no renewal loop and no certificate is issued for anything. |
+| Self-hosted edge | **Prepared, not deployed.** `deploy/dual/` holds an idempotent relay bring-up (`vps/setup-relay.sh`, `vps/bootstrap-vps.sh`) that DNATs public `:80`/`:443` over a WireGuard tunnel (subnet `10.66.0.0/24`) to this host, a POSIX installer (`install-edge.sh`), the Windows twin (`scripts/install-edge.ps1`), and the Caddyfile that terminates Let's Encrypt TLS on the workstation. The relay only forwards L4 traffic — nothing is terminated or cached there. **Not done:** no relay VPS has been provisioned, no certificate has been issued, and no public name points at the tunnel yet. |
 | Billing & payments | **Not implemented.** Usage is metered (append-only counters per meter) and a per-period spend cap is enforced per meter, but there is no payment provider, invoicing, or charging. |
 | Competitor Radar | **Partial.** A curated self-audit maps each competitor record to this repository's own components, and a CI guard enforces a source link, a public host, a valid mapping and freshness. The console button and scheduled live fetching are not built. |
 | Hardware battery bypass, energy figures, "zero-millisecond UPS" | **Not claimed.** No measurement in this repository supports them. |
@@ -400,6 +401,44 @@ The full ledger, including what is deliberately absent, is in
 
 The per-item status against the competitor set is in
 [docs/COMPETITIVE-ROADMAP.md](docs/COMPETITIVE-ROADMAP.md).
+
+### 19. Self-Hosted Edge — Relay VPS, WireGuard and Caddy
+
+`furlpay.com` is served by a small **relay VPS**. The relay does nothing but
+forward L4 `:80`/`:443` over a WireGuard tunnel to the operator's own machine,
+where **Caddy terminates TLS** with a Let's Encrypt (HTTP-01) certificate.
+Nothing is terminated, cached or inspected at the relay, and no third-party
+edge sits in front of the origin.
+
+The reason is the origin's network: this host sits behind carrier-grade NAT and
+a second private hop, so it cannot accept an inbound `:80`/`:443` connection —
+the public address belongs to the carrier, not the router. The VPS has its own
+public IPv4 and carries that traffic inward over the tunnel.
+
+| Piece | Role |
+| :--- | :--- |
+| `deploy/dual/vps/setup-relay.sh` | One-shot, idempotent relay bring-up: installs WireGuard, generates the VPS keypair, writes `wg0.conf` with the workstation key baked in, and prints the VPS public key. |
+| `deploy/dual/vps/bootstrap-vps.sh` | Enables IPv4 forwarding, brings up `wg0`, DNATs public `:80`/`:443` to `10.66.0.2`, and masquerades the tunnel with `nftables`. |
+| `deploy/dual/install-edge.sh` | Linux/POSIX twin of the Windows installer: keypair, `wg-quick`, a host firewall scoped to the tunnel subnet, the Caddyfile and a `caddy.service` unit. |
+| `scripts/install-edge.ps1` | Windows installer: WireGuard tunnel service, firewall rule for `:80`/`:443` from the tunnel subnet, and Caddy as a scheduled task. |
+| `deploy/dual/caddy/Caddyfile` | The TLS terminator. `auth.furlpay.com` routes `/api/realtime` to the realtime gateway on `:3231` and everything else to the console on `:3230`. |
+| `deploy/dual/wireguard/*.conf.example` | The two tunnel configs: subnet `10.66.0.0/24` (VPS `10.66.0.1`, host `10.66.0.2`, UDP `51820`). |
+
+DNS is split so that nothing which is not yet hosted here breaks: the apex and
+`www` stay on the current web host, and only `app`, `auth`, `console`, `cloud`
+and `staging` point at the relay.
+
+<p align="left">
+  <img src="https://img.shields.io/badge/Caddy-1F8AC0?style=for-the-badge&logo=caddy&logoColor=white" alt="Caddy" />
+  <img src="https://img.shields.io/badge/WireGuard-88171A?style=for-the-badge&logo=wireguard&logoColor=white" alt="WireGuard" />
+  <img src="https://img.shields.io/badge/Let's_Encrypt-003A70?style=for-the-badge&logo=letsencrypt&logoColor=white" alt="Let's Encrypt" />
+  <img src="https://img.shields.io/badge/Ubuntu_VPS-E95420?style=for-the-badge&logo=ubuntu&logoColor=white" alt="Ubuntu VPS" />
+  <img src="https://img.shields.io/badge/nftables-555555?style=for-the-badge&logo=linux&logoColor=white" alt="nftables" />
+</p>
+
+The scripts are written and validated (`bash -n`, `caddy validate`). No relay
+VPS has been provisioned yet, so nothing is terminated or issued in public.
+See [docs/SELF-HOSTED-EDGE.md](docs/SELF-HOSTED-EDGE.md).
 
 ## System Architecture
 

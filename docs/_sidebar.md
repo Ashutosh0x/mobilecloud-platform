@@ -47,6 +47,7 @@
   * [Security](security/README.md)
   * [Threat model](SECURITY_THREAT_MODEL.md)
   * [Production readiness](PRODUCTION_READINESS.md)
+  * [Self-hosted edge](SELF-HOSTED-EDGE.md)
 
 * **Audits**
   * [Web and Android register](WEB-ANDROID-AUDIT-2026-11.md)
