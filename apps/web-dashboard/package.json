@@ -11,7 +11,7 @@
     "build:default": "next build",
     "start": "node server/run.mjs start",
     "start:web": "next start --port 3210",
-    "test": "node --experimental-strip-types --test lib/server/*.test.ts"
+    "test": "node --experimental-strip-types --test --test-concurrency=1 lib/server/*.test.ts"
   },
   "dependencies": {
     "@phosphor-icons/react": "^2.1.10",

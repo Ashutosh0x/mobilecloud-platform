@@ -82,6 +82,7 @@ function requestXml(
     destination?: string | null;
     acsUrl?: string | null;
     forceAuthn?: boolean;
+    issueInstant?: string;
   } = {},
 ): string {
   const id = options.id ?? "_request1";
@@ -93,7 +94,7 @@ function requestXml(
     `xmlns:saml="${SAML_ASSERTION_NS}"`,
     `ID="${id}"`,
     'Version="2.0"',
-    `IssueInstant="${new Date().toISOString()}"`,
+    `IssueInstant="${options.issueInstant ?? new Date().toISOString()}"`,
   ];
   if (destination) attributes.push(`Destination="${destination}"`);
   if (acsUrl) attributes.push(`AssertionConsumerServiceURL="${acsUrl}"`);
@@ -308,6 +309,16 @@ test("a document type declaration is refused before parsing", () => {
   db.close();
 });
 
+test("expired and future-dated AuthnRequests are rejected", () => {
+  const db = freshDb();
+  const config = samlConfig(db, ORIGIN);
+  createServiceProvider(db, { entityId: ENTITY_ID, acsUrl: ACS, certificatePem: config.certificatePem });
+  const expired = signRequest(requestXml({ issueInstant: new Date(Date.now() - 10 * 60_000).toISOString() }), config);
+  assert.throws(() => parseAuthnRequest(db, config, redirectRequest(expired)), /expired/);
+  const future = signRequest(requestXml({ issueInstant: new Date(Date.now() + 10 * 60_000).toISOString() }), config);
+  assert.throws(() => parseAuthnRequest(db, config, redirectRequest(future)), /future/);
+  db.close();
+});
 test("a service provider with a certificate must sign its requests", () => {
   const db = freshDb();
   const config = samlConfig(db, ORIGIN);

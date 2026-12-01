@@ -286,6 +286,12 @@ export function parseAuthnRequest(
 
   const id = attribute(root, "ID");
   if (!XML_ID.test(id)) throw new Error("The SAML request has no valid ID attribute.");
+  const issueInstantRaw = attribute(root, "IssueInstant");
+  const issueInstant = Date.parse(issueInstantRaw);
+  if (!Number.isFinite(issueInstant)) throw new Error("The SAML request has no valid IssueInstant.");
+  const requestNow = Date.now();
+  if (issueInstant > requestNow + CLOCK_SKEW_MS) throw new Error("The SAML request is issued in the future.");
+  if (requestNow - issueInstant > ASSERTION_TTL_MS) throw new Error("The SAML request has expired.");
   const requestedDestination = attribute(root, "Destination");
   if (requestedDestination && requestedDestination !== config.ssoUrl) {
     throw new Error("The SAML request is addressed to a different destination.");

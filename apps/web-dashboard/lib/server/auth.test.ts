@@ -247,6 +247,28 @@ test("login with MobileCloud signs the browser in only after the phone approves"
   assert.equal(again.status, "CONSUMED");
 });
 
+test("QR polling rejects a missing or different browser cookie and hides no secret in errors", async () => {
+  const init = await request("auth/qr-login/init", "POST", { browser: "Chrome on Windows" });
+  const started = await init.json();
+  const cookie = init.headers.getSetCookie().find((value) => value.startsWith("mc_qr_poll="))!.split(";")[0];
+  const missing = await request(`auth/qr-login/${started.challenge_id}?poll=${started.poll_secret}`);
+  assert.equal(missing.status, 403);
+  const wrong = await request(`auth/qr-login/${started.challenge_id}?poll=${started.poll_secret}`, undefined, undefined, {
+    cookie: cookie.replace(/mc_qr_poll=[a-f0-9]{32}/, "mc_qr_poll=00000000000000000000000000000000"),
+  });
+  assert.equal(wrong.status, 403);
+  assert.doesNotMatch(await wrong.text(), new RegExp(started.poll_secret));
+});
+
+test("an expired QR challenge is reported as expired and cannot be claimed", async () => {
+  const init = await request("auth/qr-login/init", "POST", { browser: "Chrome on Windows" });
+  const started = await init.json();
+  const cookie = init.headers.getSetCookie().find((value) => value.startsWith("mc_qr_poll="))!.split(";")[0];
+  openDb().prepare("UPDATE qr_login_challenges SET expires_at = 0 WHERE id = ?").run(started.challenge_id);
+  const response = await request(`auth/qr-login/${started.challenge_id}?poll=${started.poll_secret}`, undefined, undefined, { cookie });
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).status, "EXPIRED");
+});
 test("passkey ceremonies are bound to the console relying party", async () => {
   const browser = await login();
   assert.equal((await request("auth/passkey/register/begin", "POST", {})).status, 401);

@@ -53,9 +53,11 @@ async function login(): Promise<Browser> {
   return { cookie, "x-mc-csrf": me.csrfToken as string, userId: me.user.id as string };
 }
 
+let ssoRequestSerial = 0;
 function authnRequest(): string {
+  ssoRequestSerial += 1;
   const xml = `<?xml version="1.0" encoding="UTF-8"?>
-<samlp:AuthnRequest xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ID="_sso_test_request" Version="2.0" IssueInstant="2026-11-27T10:00:00Z" Destination="${origin}/saml/sso" AssertionConsumerServiceURL="https://sp.example.test/acs">
+<samlp:AuthnRequest xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ID="_sso_test_request_${ssoRequestSerial}" Version="2.0" IssueInstant="${new Date().toISOString()}" Destination="${origin}/saml/sso" AssertionConsumerServiceURL="https://sp.example.test/acs">
   <saml:Issuer>https://sp.example.test/metadata</saml:Issuer>
 </samlp:AuthnRequest>`;
   return deflateRawSync(Buffer.from(xml, "utf8")).toString("base64");
