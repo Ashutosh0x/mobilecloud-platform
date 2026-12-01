@@ -1,4 +1,4 @@
-# MobileCloud — Complete HTTP Endpoint Inventory
+# MobileCloud - Complete HTTP Endpoint Inventory
 **Audited commit:** `acbd4c3800ed47d12ee6d97ce2c31964c16da99c`  
 **Date:** 2026-12-01  
 **Scope:** inbound HTTP route definitions in this repository. Outbound provider calls and WebSocket protocol messages are excluded.
