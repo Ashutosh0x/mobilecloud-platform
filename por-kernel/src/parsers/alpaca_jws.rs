@@ -83,7 +83,13 @@ impl KeyRegistry {
 
     /// Schedule a key rotation. Per §1.2 the new key becomes active only after
     /// a **48-hour timelock** (enforced at verification time, not here).
-    pub fn schedule_rotation(&mut self, lei: &str, kid: &str, new_key: RsaPublicKey, activates_at: i64) {
+    pub fn schedule_rotation(
+        &mut self,
+        lei: &str,
+        kid: &str,
+        new_key: RsaPublicKey,
+        activates_at: i64,
+    ) {
         self.pending_rotations
             .push((lei.to_string(), kid.to_string(), new_key, activates_at));
     }
@@ -106,9 +112,7 @@ impl KeyRegistry {
         let due: Vec<(String, String, RsaPublicKey)> = self
             .pending_rotations
             .iter()
-            .filter(|(p_lei, p_kid, _, at)| {
-                p_lei == lei && p_kid == kid && *at <= now
-            })
+            .filter(|(p_lei, p_kid, _, at)| p_lei == lei && p_kid == kid && *at <= now)
             .map(|(l, k, key, _)| (l.clone(), k.clone(), key.clone()))
             .collect();
         for (l, k, key) in due {
@@ -131,7 +135,8 @@ impl KeyRegistry {
 }
 
 /// Split a compact JWS into its three segments and the exact signing input.
-fn split_compact_jws(token: &str) -> Result<(JwsHeader, Vec<u8>, Vec<u8>, Vec<u8>), PoRError> {
+type CompactJws = (JwsHeader, Vec<u8>, Vec<u8>, Vec<u8>);
+fn split_compact_jws(token: &str) -> Result<CompactJws, PoRError> {
     let parts: Vec<&str> = token.split('.').collect();
     if parts.len() != 3 {
         return Err(PoRError::InvalidEvidence);
@@ -139,8 +144,8 @@ fn split_compact_jws(token: &str) -> Result<(JwsHeader, Vec<u8>, Vec<u8>, Vec<u8
     let header_bytes = base64url_decode(parts[0])?;
     let payload_bytes = base64url_decode(parts[1])?;
     let signature = base64url_decode(parts[2])?;
-    let header: JwsHeader = serde_json::from_slice(&header_bytes)
-        .map_err(|_| PoRError::InvalidEvidence)?;
+    let header: JwsHeader =
+        serde_json::from_slice(&header_bytes).map_err(|_| PoRError::InvalidEvidence)?;
     let mut signing_input = parts[0].as_bytes().to_vec();
     signing_input.push(b'.');
     signing_input.extend_from_slice(parts[1].as_bytes());
@@ -174,14 +179,14 @@ impl KeyRegistry {
         let public_key = self.active_key(expected_lei, &header.kid, now_utc)?;
 
         let verifying_key = PssVerifyingKey::<Sha256>::new(public_key);
-        let signature = PssSignature::try_from(signature.as_slice())
-            .map_err(|_| PoRError::InvalidEvidence)?;
+        let signature =
+            PssSignature::try_from(signature.as_slice()).map_err(|_| PoRError::InvalidEvidence)?;
         verifying_key
             .verify(&signing_input, &signature)
             .map_err(|_| PoRError::InvalidEvidence)?;
 
-        let payload: CustodyPositionPayload = serde_json::from_slice(&payload_bytes)
-            .map_err(|_| PoRError::InvalidEvidence)?;
+        let payload: CustodyPositionPayload =
+            serde_json::from_slice(&payload_bytes).map_err(|_| PoRError::InvalidEvidence)?;
         if payload.shares_on_loan != "0" {
             return Err(PoRError::RehypothecationDetected);
         }
@@ -208,8 +213,8 @@ pub fn rsa_public_key_from_components(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rsa::RsaPrivateKey;
     use rand::{rngs::OsRng, RngCore, SeedableRng};
+    use rsa::RsaPrivateKey;
 
     /// Real 2048-bit anchor: rsa rejects sub-512-bit moduli at construction.
     fn test_anchor_key() -> RsaPublicKey {

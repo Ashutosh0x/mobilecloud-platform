@@ -467,6 +467,12 @@ CREATE TABLE IF NOT EXISTS saml_service_providers (
   name_id_format TEXT NOT NULL DEFAULT 'urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress',
   created_at INTEGER NOT NULL
 );
+-- A SAML AuthnRequest id is consumed once. The insert is the atomic consume:
+-- a replay loses the primary-key race and is rejected.
+CREATE TABLE IF NOT EXISTS saml_request_replays (
+  request_id TEXT PRIMARY KEY,
+  expires_at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS scim_tokens (
   id TEXT PRIMARY KEY,
   owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,

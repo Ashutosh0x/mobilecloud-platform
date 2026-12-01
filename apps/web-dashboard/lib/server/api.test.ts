@@ -60,6 +60,12 @@ test("public signup is disabled while operator provisioning and HTTPS discovery 
   assert.ok(realtime.port > 0);
 });
 
+test("a GET must never end a session; OIDC logout requires POST", async () => {
+  const response = await request("oauth/logout", "GET");
+  assert.equal(response.status, 405);
+  assert.equal(response.headers.get("allow"), "POST");
+});
+
 test("only the actual credential authorizes writes, and logout clears CSRF and revokes the session", async () => {
   const { userId, ...auth } = await login();
   const input = { name: "New name" };

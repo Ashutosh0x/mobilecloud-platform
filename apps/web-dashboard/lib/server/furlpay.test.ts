@@ -253,10 +253,10 @@ test("logout ends the MobileCloud session but not FurlPay's own session", async 
   assert.match(url, /\/oauth\/logout/);
   assert.match(url, /post_logout_redirect_uri=https%3A%2F%2Ffurlpay\.com%2Fsigned-out/);
   const logout = await request(
-    "oauth/logout?client_id=furlpay&post_logout_redirect_uri=" + encodeURIComponent("https://furlpay.com/signed-out"),
-    "GET",
-    undefined,
-    { cookie: browser.cookie },
+    "oauth/logout",
+    "POST",
+    { client_id: "furlpay", post_logout_redirect_uri: "https://furlpay.com/signed-out" },
+    browser,
   );
   assert.equal(logout.status, 302);
   assert.equal((await request("overview", "GET", undefined, { cookie: browser.cookie })).status, 401);

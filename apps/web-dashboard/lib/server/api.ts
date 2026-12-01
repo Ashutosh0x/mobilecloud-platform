@@ -272,6 +272,22 @@ function pairingCookie(req: Request, id: string, proof: string, maxAge: number) 
   return `${COOKIE}=${proof}; HttpOnly; Path=/api/device/pairing/${id}; SameSite=Strict; Max-Age=${maxAge}${secureCookie(req) ? "; Secure" : ""}`;
 }
 
+// The QR login poll cookie binds the challenge to the browser that started it.
+// It is HttpOnly, scoped to the QR API, and separate from the session cookie.
+const QR_POLL_COOKIE = "mc_qr_poll";
+function qrPollCookie(req: Request, id: string, secret: string, maxAge: number) {
+  return `${QR_POLL_COOKIE}=${id}.${secret}; HttpOnly; Path=/api/auth/qr-login; SameSite=Strict; Max-Age=${maxAge}${secureCookie(req) ? "; Secure" : ""}`;
+}
+function readQrPollCookie(req: Request): string | null {
+  const hits = (req.headers.get("cookie") ?? "")
+    .split(";")
+    .map((part) => part.trim())
+    .filter((part) => part.startsWith(`${QR_POLL_COOKIE}=`));
+  if (hits.length !== 1) return null;
+  const value = hits[0].slice(QR_POLL_COOKIE.length + 1);
+  return /^[a-f0-9]{32}\.[a-f0-9]{64}$/.test(value) ? value : null;
+}
+
 function readScanProof(req: Request): string | null {
   const hits = (req.headers.get("cookie") ?? "").split(";").map((p) => p.trim()).filter((p) => /^mc_session=scan_[a-f0-9]{64}$/.test(p));
   return hits.length === 1 ? hits[0].slice(COOKIE.length + 1) : null;
@@ -1574,6 +1590,8 @@ async function route(req: Request, parts: string[], requestId: string): Promise<
     const browser = str(input.browser).slice(0, 180) || null;
     const created = createQrLogin(db, passkeyConfig(req), { browserInfo: browser, ipAddress: requestIp(req) });
     const qrDataUrl = await renderLoginQr(created.qrPayload);
+    const qrHeaders = new Headers();
+    qrHeaders.append("set-cookie", qrPollCookie(req, created.challengeId, created.pollSecret, Math.floor(created.expiresInMs / 1000)));
     logAuthEvent(db, {
       eventType: "auth.login.qr_requested",
       clientType: "web",
@@ -1592,7 +1610,7 @@ async function route(req: Request, parts: string[], requestId: string): Promise<
         qr_payload: created.qrPayload,
         poll_secret: created.pollSecret,
         expires_in_ms: created.expiresInMs,
-      }),
+      }, 200, qrHeaders),
       status: 200,
       owner: null,
     };
@@ -1675,6 +1693,10 @@ async function route(req: Request, parts: string[], requestId: string): Promise<
       throw new RequestError(403, "This sign-in response must be collected by the browser that started it.");
     }
     const pollSecret = new URL(req.url).searchParams.get("poll") ?? "";
+    const binding = readQrPollCookie(req);
+    if (!binding || !timingSafeEq(binding, `${parts[2]}.${pollSecret}`)) {
+      throw new RequestError(403, "This sign-in response must be collected by the browser that started it.");
+    }
     let state;
     try {
       state = qrLoginStatus(db, parts[2], pollSecret);
@@ -1696,6 +1718,7 @@ async function route(req: Request, parts: string[], requestId: string): Promise<
     if (!headers) {
       return { response: json({ status: "CONSUMED" }), status: 200, owner: null };
     }
+    headers.append("set-cookie", qrPollCookie(req, parts[2], pollSecret, 0));
     logAuthEvent(db, {
       userId: row.approved_by,
       eventType: "auth.login.qr_approved",
@@ -2320,14 +2343,22 @@ async function route(req: Request, parts: string[], requestId: string): Promise<
     return { response: json({ active: false }), status: 200, owner: null };
   }
 
-  if ((method === "GET" || method === "POST") && parts[0] === "oauth" && parts[1] === "logout") {
-    const input: Record<string, unknown> =
-      method === "GET" ? Object.fromEntries(new URL(req.url).searchParams) : await parameters(req, 8 * 1024);
-    // RP-initiated logout is a GET by specification, but the destructive
-    // "all sessions" extension must not be triggerable by a top-level link.
-    if (method === "GET" && (str(input.all) === "1" || str(input.all) === "true")) {
-      return { response: json({ error: "Use POST to sign out every session." }, 405), status: 405, owner: null };
-    }
+  if (method === "GET" && parts[0] === "oauth" && parts[1] === "logout") {
+    return {
+      response: json(
+        { error: "Use POST to log out. A GET request must never end a session." },
+        405,
+        new Headers({ allow: "POST" }),
+      ),
+      status: 405,
+      owner: null,
+    };
+  }
+
+  if (method === "POST" && parts[0] === "oauth" && parts[1] === "logout") {
+    const input: Record<string, unknown> = await parameters(req, 8 * 1024);
+    // RP-initiated logout is a POST in this deployment. The console's local
+    // logout is POST /api/auth/logout; neither path deletes a session on GET.
     const auth = authenticate(req, db);
     const hint = str(input.id_token_hint);
     const claims = hint ? decodeJwtPayload(hint) : null;

@@ -58,6 +58,16 @@ export function validateRuntimeConfig(env: NodeJS.ProcessEnv = process.env): Con
   const checks: ConfigCheck[] = [];
   const add = (name: string, ok: boolean, detail: string) => checks.push({ name, ok, detail });
 
+  // The data model is deliberately single-account. Refuse an environment
+  // flag that would imply tenant isolation this build does not implement.
+  add(
+    "tenancy",
+    !enabled(env.MOBILECLOUD_MULTI_TENANT),
+    enabled(env.MOBILECLOUD_MULTI_TENANT)
+      ? "MOBILECLOUD_MULTI_TENANT is not implemented; run a single-tenant deployment"
+      : "single-tenant deployment (documented boundary)",
+  );
+
   const origin = (env.MOBILECLOUD_PUBLIC_ORIGIN ?? "").trim();
   add(
     "public_origin",

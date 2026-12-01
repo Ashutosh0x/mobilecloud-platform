@@ -194,7 +194,10 @@ test("a CLI token can manage devices and sessions but nothing else", async () =>
 
 test("login with MobileCloud signs the browser in only after the phone approves", async () => {
   const browser = await login();
-  const started = await (await request("auth/qr-login/init", "POST", { browser: "Chrome on Windows" })).json();
+  const init = await request("auth/qr-login/init", "POST", { browser: "Chrome on Windows" });
+  const started = await init.json();
+  const qrCookie = init.headers.getSetCookie().find((value) => value.startsWith("mc_qr_poll="))!.split(";")[0];
+  const pollHeaders = { cookie: qrCookie };
   assert.match(started.challenge_id, /^[a-f0-9]{32}$/);
   assert.match(started.verification_code, /^[A-Z2-9]{6}$/);
   assert.match(started.qr_data_url, /^data:image\/png;base64,/);
@@ -205,15 +208,15 @@ test("login with MobileCloud signs the browser in only after the phone approves"
   assert.equal(ticket.browser, "Chrome on Windows");
 
   // The poll secret is the only way to read, or collect, this challenge.
-  assert.equal((await request(`auth/qr-login/${started.challenge_id}?poll=${"0".repeat(64)}`)).status, 403);
-  const waiting = await (await request(`auth/qr-login/${started.challenge_id}?poll=${started.poll_secret}`)).json();
+  assert.equal((await request(`auth/qr-login/${started.challenge_id}?poll=${"0".repeat(64)}`, undefined, undefined, pollHeaders)).status, 403);
+  const waiting = await (await request(`auth/qr-login/${started.challenge_id}?poll=${started.poll_secret}`, undefined, undefined, pollHeaders)).json();
   assert.equal(waiting.status, "WAITING");
 
   assert.equal(
     (await request(`auth/qr-login/${started.challenge_id}/scan`, "POST", { deviceName: "Pixel 9", devicePlatform: "android" })).status,
     200,
   );
-  const scanned = await (await request(`auth/qr-login/${started.challenge_id}?poll=${started.poll_secret}`)).json();
+  const scanned = await (await request(`auth/qr-login/${started.challenge_id}?poll=${started.poll_secret}`, undefined, undefined, pollHeaders)).json();
   assert.equal(scanned.status, "SCANNED");
 
   const wrongCode = await request(
@@ -232,7 +235,7 @@ test("login with MobileCloud signs the browser in only after the phone approves"
   );
   assert.equal(approved.status, 200);
 
-  const claimed = await request(`auth/qr-login/${started.challenge_id}?poll=${started.poll_secret}`);
+  const claimed = await request(`auth/qr-login/${started.challenge_id}?poll=${started.poll_secret}`, undefined, undefined, pollHeaders);
   assert.equal(claimed.status, 200);
   assert.equal((await claimed.json()).status, "APPROVED");
   const cookie = claimed.headers.getSetCookie().find((value) => value.startsWith("mc_session="))!.split(";")[0];
@@ -240,7 +243,7 @@ test("login with MobileCloud signs the browser in only after the phone approves"
   assert.equal(me.user.id, browser.userId);
 
   // The challenge is spent, so the same link cannot sign in a second time.
-  const again = await (await request(`auth/qr-login/${started.challenge_id}?poll=${started.poll_secret}`)).json();
+  const again = await (await request(`auth/qr-login/${started.challenge_id}?poll=${started.poll_secret}`, undefined, undefined, pollHeaders)).json();
   assert.equal(again.status, "CONSUMED");
 });
 

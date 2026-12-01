@@ -302,14 +302,33 @@ export function parseAuthnRequest(
   if (!sp) throw new Error("That service provider is not registered.");
 
   const signature = findChild(root, DSIG_NS, "Signature");
-  if (signature) {
+  if (!signature) {
+    // Secure default. A legacy SP that cannot sign is supported only through
+    // an explicit, operator-set compatibility flag; production leaves it unset.
+    if (process.env.MOBILECLOUD_SAML_ALLOW_UNSIGNED !== "1") {
+      throw new Error("This service provider must sign its requests.");
+    }
+    if (sp.certificatePem) {
+      throw new Error("This service provider must sign its requests.");
+    }
+  } else {
     if (!sp.certificatePem) {
       throw new Error("This service provider signed its request but has no certificate registered.");
     }
     assertRequestSignature(xml, signature, id, sp.certificatePem);
-  } else if (sp.certificatePem) {
-    // The SP told us it signs its requests; an unsigned request is not from it.
-    throw new Error("this service provider must sign its requests");
+  }
+
+  // Atomic replay consumption. The primary key makes concurrent attempts
+  // deterministic; expired ids are pruned opportunistically.
+  const now = Date.now();
+  db.prepare("DELETE FROM saml_request_replays WHERE expires_at <= ?").run(now);
+  try {
+    db.prepare("INSERT INTO saml_request_replays (request_id, expires_at) VALUES (?, ?)").run(
+      id,
+      now + ASSERTION_TTL_MS,
+    );
+  } catch {
+    throw new Error("This SAML request has already been used.");
   }
 
   return {

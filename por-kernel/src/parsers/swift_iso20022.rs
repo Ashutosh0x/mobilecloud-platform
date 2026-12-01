@@ -125,7 +125,7 @@ pub fn parse_xml(input: &str) -> Result<XmlNode, PoRError> {
         let end = input[pos..].find("?>").ok_or(PoRError::InvalidEvidence)?;
         pos += end + 2;
     }
-    while bytes.get(pos).map_or(false, |b| b.is_ascii_whitespace()) {
+    while bytes.get(pos).is_some_and(|b| b.is_ascii_whitespace()) {
         pos += 1;
     }
     let (node, next) = parse_element(input, bytes, pos)?;
@@ -145,7 +145,14 @@ fn parse_element(input: &str, bytes: &[u8], mut pos: usize) -> Result<(XmlNode, 
     if bytes.get(pos) == Some(&b'/') {
         // Self-closing element: consume "/>".
         pos += 2;
-        return Ok((XmlNode::Element { name, attrs, children: Vec::new() }, pos));
+        return Ok((
+            XmlNode::Element {
+                name,
+                attrs,
+                children: Vec::new(),
+            },
+            pos,
+        ));
     }
     pos += 1; // consume '>'
 
@@ -167,7 +174,14 @@ fn parse_element(input: &str, bytes: &[u8], mut pos: usize) -> Result<(XmlNode, 
             }
         }
     }
-    Ok((XmlNode::Element { name, attrs, children }, pos))
+    Ok((
+        XmlNode::Element {
+            name,
+            attrs,
+            children,
+        },
+        pos,
+    ))
 }
 
 enum ChildNode {
@@ -185,9 +199,15 @@ fn expect_tag_open(bytes: &[u8], pos: &mut usize) -> Result<(), PoRError> {
     }
 }
 
-fn parse_tag_head(input: &str, bytes: &[u8], pos: &mut usize) -> Result<(String, Vec<(String, String)>), PoRError> {
+fn parse_tag_head(
+    input: &str,
+    bytes: &[u8],
+    pos: &mut usize,
+) -> Result<(String, Vec<(String, String)>), PoRError> {
     let start = *pos;
-    while bytes.get(*pos).map_or(false, |b| b.is_ascii_alphanumeric() || *b == b'_' || *b == b'.' || *b == b'-' || *b == b':') {
+    while bytes.get(*pos).is_some_and(|b| {
+        b.is_ascii_alphanumeric() || *b == b'_' || *b == b'.' || *b == b'-' || *b == b':'
+    }) {
         *pos += 1;
     }
     let name = input[start..*pos].to_string();
@@ -204,7 +224,10 @@ fn parse_tag_head(input: &str, bytes: &[u8], pos: &mut usize) -> Result<(String,
         }
         // Attribute: name="value"
         let a_start = *pos;
-        while bytes.get(*pos).map_or(false, |b| b.is_ascii_alphanumeric() || *b == b':' || *b == b'_' || *b == b'-') {
+        while bytes
+            .get(*pos)
+            .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b':' || *b == b'_' || *b == b'-')
+        {
             *pos += 1;
         }
         let attr_name = input[a_start..*pos].to_string();
@@ -220,7 +243,7 @@ fn parse_tag_head(input: &str, bytes: &[u8], pos: &mut usize) -> Result<(String,
         }
         *pos += 1;
         let v_start = *pos;
-        while bytes.get(*pos).map_or(false, |b| *b != *quote) {
+        while bytes.get(*pos).is_some_and(|b| *b != *quote) {
             *pos += 1;
         }
         if bytes.get(*pos) != Some(quote) {
@@ -239,7 +262,7 @@ fn parse_node(input: &str, bytes: &[u8], pos: usize) -> Result<(ChildNode, usize
                 Some(b'/') => {
                     let start = pos + 2;
                     let mut end = start;
-                    while bytes.get(end).map_or(false, |b| *b != b'>') {
+                    while bytes.get(end).is_some_and(|b| *b != b'>') {
                         end += 1;
                     }
                     let name = input[start..end].trim().to_string();
@@ -271,7 +294,7 @@ fn parse_node(input: &str, bytes: &[u8], pos: usize) -> Result<(ChildNode, usize
         _ => {
             let start = pos;
             let mut end = pos;
-            while bytes.get(end).map_or(false, |b| *b != b'<') {
+            while bytes.get(end).is_some_and(|b| *b != b'<') {
                 end += 1;
             }
             if end == start {
@@ -283,7 +306,7 @@ fn parse_node(input: &str, bytes: &[u8], pos: usize) -> Result<(ChildNode, usize
 }
 
 fn skip_ws(bytes: &[u8], pos: &mut usize) {
-    while bytes.get(*pos).map_or(false, |b| b.is_ascii_whitespace()) {
+    while bytes.get(*pos).is_some_and(|b| b.is_ascii_whitespace()) {
         *pos += 1;
     }
 }
@@ -321,7 +344,11 @@ fn escape_text(text: &str) -> String {
 pub fn canonicalize_node(node: &XmlNode) -> String {
     match node {
         XmlNode::Text(t) => escape_text(t),
-        XmlNode::Element { name, attrs, children } => {
+        XmlNode::Element {
+            name,
+            attrs,
+            children,
+        } => {
             let mut out = String::from("<");
             out.push_str(name);
             for (k, v) in attrs {
@@ -363,9 +390,7 @@ pub fn verify_semt002(
     let root = parse_xml(document_xml)?;
 
     // 1. Locate the ds:Signature element.
-    let signature = root
-        .find("Signature")
-        .ok_or(PoRError::InvalidEvidence)?;
+    let signature = root.find("Signature").ok_or(PoRError::InvalidEvidence)?;
     let signed_info = signature
         .find("SignedInfo")
         .ok_or(PoRError::InvalidEvidence)?;
@@ -393,7 +418,7 @@ pub fn verify_semt002(
     //    against DigestValue.
     let referenced = root
         .find("Document")
-        .filter(|_| target_id == "")
+        .filter(|_| target_id.is_empty())
         .or_else(|| find_by_id(&root, target_id))
         .ok_or(PoRError::InvalidEvidence)?;
     let digest_value = signature
@@ -437,10 +462,7 @@ pub fn verify_semt002(
             .and_then(|q| q.find("Qty"))
             .map(|q| q.text().trim().replace(',', ""))
             .unwrap_or_else(|| "0".to_string());
-        let settlement_date = bal
-            .find("Dt")
-            .map(|d| d.text())
-            .unwrap_or_default();
+        let settlement_date = bal.find("Dt").map(|d| d.text()).unwrap_or_default();
         holdings.push(CustodyHolding {
             isin,
             quantity,
@@ -522,7 +544,7 @@ mod tests {
         assert!(canon.starts_with("<Document"));
         assert!(canon.contains("ISIN"));
         assert!(!canon.contains("<?xml")); // declaration is not part of subtree
-        // Re-canonicalizing a canonicalized node is a fixed point.
+                                           // Re-canonicalizing a canonicalized node is a fixed point.
         let twice = canonicalize_node(&parse_xml(&canon).unwrap());
         assert_eq!(canon, twice);
     }

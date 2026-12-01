@@ -54,9 +54,8 @@ jobs:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
         run: |
           if [ -z "$KEYSTORE_BASE64" ]; then
-            echo "signed=false" >> "$GITHUB_OUTPUT"
-            echo "No keystore secret configured — the release will carry the unsigned APK."
-            exit 0
+            echo "::error::KEYSTORE_BASE64 is not configured; refusing to publish an unsigned production release."
+            exit 1
           fi
           mkdir -p "$RUNNER_TEMP"
           echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
@@ -73,12 +72,12 @@ jobs:
           OUT_DIR: ${{ github.workspace }}/dist
         run: bash scripts/build-and-sign-apk.sh
 
-      - name: Stage the unsigned APK when signing is not configured
-        if: steps.keystore.outputs.signed == 'false'
+      - name: Refuse unsigned artifacts in a production release
         run: |
-          mkdir -p dist
-          cp android-app/app/build/outputs/apk/release/app-release-unsigned.apk \
-             dist/mobilecloud-release-unsigned.apk
+          if ls dist/*unsigned* >/dev/null 2>&1; then
+            echo "::error::An unsigned artifact reached the production release stage."
+            exit 1
+          fi
 
       - name: Resolve the release version
         id: version

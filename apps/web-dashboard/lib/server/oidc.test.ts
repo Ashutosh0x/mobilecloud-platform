@@ -357,10 +357,10 @@ test("logging out clears the session and honours only registered post-logout red
     public: true,
   });
   const logout = await request(
-    `oauth/logout?client_id=${encodeURIComponent(created.client.client_id)}&post_logout_redirect_uri=${encodeURIComponent("https://logout.example.test/signed-out")}`,
-    "GET",
-    undefined,
-    { cookie: browser.cookie },
+    "oauth/logout",
+    "POST",
+    { client_id: created.client.client_id, post_logout_redirect_uri: "https://logout.example.test/signed-out" },
+    browser,
   );
   assert.equal(logout.status, 302);
   assert.equal(logout.headers.get("location"), "https://logout.example.test/signed-out");
@@ -370,10 +370,10 @@ test("logging out clears the session and honours only registered post-logout red
   assert.equal(stillIn.status, 401);
 
   const unregistered = await request(
-    `oauth/logout?client_id=${encodeURIComponent(created.client.client_id)}&post_logout_redirect_uri=${encodeURIComponent("https://evil.example.test/")}`,
-    "GET",
-    undefined,
-    { cookie: browser.cookie },
+    "oauth/logout",
+    "POST",
+    { client_id: created.client.client_id, post_logout_redirect_uri: "https://evil.example.test/" },
+    browser,
   );
   assert.equal(unregistered.status, 400);
 });

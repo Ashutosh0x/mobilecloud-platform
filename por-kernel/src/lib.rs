@@ -88,12 +88,7 @@ impl U256 {
 
     #[inline]
     pub const fn from_u128(value: u128) -> U256 {
-        U256([
-            value as u64,
-            (value >> 64) as u64,
-            0,
-            0,
-        ])
+        U256([value as u64, (value >> 64) as u64, 0, 0])
     }
 
     #[inline]
@@ -152,9 +147,7 @@ impl U256 {
         for i in 0..4 {
             let mut carry = 0u128;
             for j in 0..4 {
-                let prod = self.0[i] as u128 * other.0[j] as u128
-                    + wide[i + j] as u128
-                    + carry;
+                let prod = self.0[i] as u128 * other.0[j] as u128 + wide[i + j] as u128 + carry;
                 wide[i + j] = prod as u64;
                 carry = prod >> 64;
             }
@@ -332,7 +325,9 @@ pub fn execute_reconciliation(
 
     // A ratio exceeding u32::MAX means backing > 429,496x liabilities —
     // treated as a data-integrity fault, not silently clamped.
-    let reserve_ratio_bps = ratio_u256.as_u32_checked().ok_or(PoRError::ArithmeticOverflow)?;
+    let reserve_ratio_bps = ratio_u256
+        .as_u32_checked()
+        .ok_or(PoRError::ArithmeticOverflow)?;
 
     // 5. State classification.
     let status = if reserve_ratio_bps >= HEALTHY_BPS {
@@ -344,11 +339,7 @@ pub fn execute_reconciliation(
     };
 
     // 6. Net difference (absolute), plain u128 — both sides already checked.
-    let net_difference = if total_backing >= total_liabilities {
-        total_backing - total_liabilities
-    } else {
-        total_liabilities - total_backing
-    };
+    let net_difference = total_backing.abs_diff(total_liabilities);
 
     Ok(ReconciliationOutput {
         status,
@@ -415,10 +406,14 @@ mod tests {
     #[test]
     fn u256_checked_math_basics() {
         assert_eq!(
-            U256::from_u64(u64::MAX).checked_add(&U256::from_u64(1)).unwrap(),
+            U256::from_u64(u64::MAX)
+                .checked_add(&U256::from_u64(1))
+                .unwrap(),
             U256::from_u128(1u128 << 64)
         );
-        assert!(U256([u64::MAX; 4]).checked_add(&U256::from_u64(1)).is_none());
+        assert!(U256([u64::MAX; 4])
+            .checked_add(&U256::from_u64(1))
+            .is_none());
         assert!(U256::ZERO.checked_sub(&U256::from_u64(1)).is_none());
         assert!(U256::ZERO.checked_div(&U256::ZERO).is_none());
         // u128::MAX * 2 = 2^129 - 2 fits comfortably in 256 bits.
@@ -427,7 +422,9 @@ mod tests {
             .expect("2^129-2 fits in 256 bits");
         assert_eq!(doubled, U256([u64::MAX - 1, u64::MAX, 1, 0]));
         // True 256-bit overflow: (2^256 - 1) * 2.
-        assert!(U256([u64::MAX; 4]).checked_mul(&U256::from_u64(2)).is_none());
+        assert!(U256([u64::MAX; 4])
+            .checked_mul(&U256::from_u64(2))
+            .is_none());
     }
 
     #[test]

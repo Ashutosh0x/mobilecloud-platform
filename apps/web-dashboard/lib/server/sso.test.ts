@@ -19,6 +19,8 @@ process.env.MOBILECLOUD_DATA_ROOT = root;
 process.env.MOBILECLOUD_BOOTSTRAP_EMAIL = "operator@example.test";
 process.env.MOBILECLOUD_BOOTSTRAP_PASSWORD = "test-operator-password";
 process.env.MOBILECLOUD_PUBLIC_ORIGIN = "https://console.example.test";
+// This suite covers the explicitly supported legacy unsigned SP path.
+process.env.MOBILECLOUD_SAML_ALLOW_UNSIGNED = "1";
 
 const origin = process.env.MOBILECLOUD_PUBLIC_ORIGIN;
 

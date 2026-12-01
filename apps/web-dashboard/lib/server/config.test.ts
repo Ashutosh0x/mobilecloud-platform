@@ -24,6 +24,11 @@ test("production refuses a missing, non-HTTPS or path-bearing origin", () => {
   assert.ok(failed({ ...base, MOBILECLOUD_ISSUER: "https://auth.furlpay.com/tenant" }).includes("issuer"));
 });
 
+test("multi-tenant mode is refused because isolation is not implemented", () => {
+  assert.deepEqual(failed({ ...base, MOBILECLOUD_MULTI_TENANT: "1" }), ["tenancy"]);
+  assert.doesNotThrow(() => assertRuntimeConfig(base));
+});
+
 test("known default credentials are rejected in production", () => {
   assert.ok(failed({ ...base, MOBILECLOUD_BOOTSTRAP_PASSWORD: "changeme" }).includes("bootstrap_password"));
   assert.ok(failed({ ...base, MOBILECLOUD_BOOTSTRAP_PASSWORD: "short" }).includes("bootstrap_password"));

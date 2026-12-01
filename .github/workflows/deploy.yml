@@ -32,6 +32,10 @@ on:
 env:
   IMAGE_NAME: identity-console
 
+concurrency:
+  group: mobilecloud-identity-production
+  cancel-in-progress: false
+
 jobs:
   build:
     name: Build and publish the console image
@@ -77,19 +81,27 @@ jobs:
     needs: build
     if: ${{ github.event_name == 'workflow_dispatch' && !inputs.publish_only }}
     runs-on: [self-hosted, mobilecloud]
+    environment: production
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # actions/checkout@v4
 
-      - name: Refuse to deploy without a tunnel token
+      - name: Preflight every required deployment secret
         env:
           CLOUDFLARE_TUNNEL_TOKEN: ${{ secrets.CLOUDFLARE_TUNNEL_TOKEN }}
+          MOBILECLOUD_BOOTSTRAP_PASSWORD: ${{ secrets.MOBILECLOUD_BOOTSTRAP_PASSWORD }}
+          PUBLIC_ORIGIN: ${{ vars.PUBLIC_ORIGIN }}
         run: |
-          if [ -z "${CLOUDFLARE_TUNNEL_TOKEN}" ]; then
-            echo "::error::CLOUDFLARE_TUNNEL_TOKEN is not configured on this repository."
-            exit 1
-          fi
+          set -euo pipefail
+          missing=0
+          for name in CLOUDFLARE_TUNNEL_TOKEN MOBILECLOUD_BOOTSTRAP_PASSWORD PUBLIC_ORIGIN; do
+            if [ -z "${!name}" ]; then
+              echo "::error::$name is not configured; refusing to report a deployment."
+              missing=1
+            fi
+          done
+          exit "$missing"
 
       - name: Write the deployment environment
         env:

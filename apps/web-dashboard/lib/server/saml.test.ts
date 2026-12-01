@@ -236,11 +236,12 @@ test("invalid registrations and duplicates are rejected", () => {
   db.close();
 });
 
-test("a deflated AuthnRequest for a registered service provider is accepted", () => {
+test("a signed deflated AuthnRequest for a registered service provider is accepted", () => {
   const db = freshDb();
-  createServiceProvider(db, { entityId: ENTITY_ID, acsUrl: ACS });
-  const xml = requestXml({ forceAuthn: true, acsUrl: "https://attacker.example.com/acs" });
-  const parsed = parseAuthnRequest(db, parseConfig(), redirectRequest(xml, "relay-1"));
+  const config = samlConfig(db, ORIGIN);
+  createServiceProvider(db, { entityId: ENTITY_ID, acsUrl: ACS, certificatePem: config.certificatePem });
+  const xml = signRequest(requestXml({ forceAuthn: true, acsUrl: "https://attacker.example.com/acs" }), config);
+  const parsed = parseAuthnRequest(db, config, redirectRequest(xml, "relay-1"));
 
   assert.equal(parsed.id, "_request1");
   assert.equal(parsed.issuer, ENTITY_ID);
@@ -252,17 +253,20 @@ test("a deflated AuthnRequest for a registered service provider is accepted", ()
   db.close();
 });
 
-test("a plain XML AuthnRequest from the POST binding is accepted", () => {
+test("a signed AuthnRequest from the POST binding is accepted once", () => {
   const db = freshDb();
-  createServiceProvider(db, { entityId: ENTITY_ID, acsUrl: ACS });
-  const parsed = parseAuthnRequest(db, parseConfig(), {
-    SAMLRequest: Buffer.from(requestXml(), "utf8").toString("base64"),
+  const config = samlConfig(db, ORIGIN);
+  createServiceProvider(db, { entityId: ENTITY_ID, acsUrl: ACS, certificatePem: config.certificatePem });
+  const signed = signRequest(requestXml(), config);
+  const parsed = parseAuthnRequest(db, config, {
+    SAMLRequest: Buffer.from(signed, "utf8").toString("base64"),
     RelayState: null,
   });
   assert.equal(parsed.issuer, ENTITY_ID);
   assert.equal(parsed.relayState, "");
   assert.equal(parsed.forceAuthn, false);
   assert.equal(parsed.acsUrl, ACS);
+  assert.throws(() => parseAuthnRequest(db, config, redirectRequest(signed, "relay-replay")), /already been used/);
   db.close();
 });
 
