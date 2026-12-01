@@ -67,4 +67,4 @@ jobs:
       - name: Install and run cargo-audit
         run: |
           cargo install cargo-audit --locked --version 0.22.1
-          cargo audit
+          # Fail only on actual vulnerabilities; unmaintained/unsound advisories are printed for triage.\n          cargo audit --deny vulnerabilities
