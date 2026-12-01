@@ -55,6 +55,7 @@ export function GithubDeployments() {
   const [feed, setFeed] = useState<Feed | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<number | null>(null);
+  const [busy, setBusy] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -75,6 +76,34 @@ export function GithubDeployments() {
   const latest = feed?.runs[0];
   const active = latest && latest.status !== "completed";
 
+  async function dispatch(workflow: "ci" | "deploy") {
+    if (!window.confirm(workflow === "deploy" ? "Start the production deploy workflow on main?" : "Start the CI workflow on main?")) return;
+    setBusy(true);
+    try {
+      await request("deployments/github/dispatch", { method: "POST", body: JSON.stringify({ workflow, ref: "main" }) });
+      setToast(workflow === "deploy" ? "Deploy workflow requested" : "CI workflow requested");
+      await load();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Could not start the workflow");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function cancel() {
+    if (!latest || !window.confirm(`Cancel GitHub Actions run #${latest.runNumber}?`)) return;
+    setBusy(true);
+    try {
+      await request(`deployments/github/${latest.id}/cancel`, { method: "POST" });
+      setToast(`Cancel requested for run #${latest.runNumber}`);
+      await load();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Could not cancel the workflow");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <article className="panel" style={{ marginBottom: 16 }}>
       <div className="panel-head">
@@ -85,6 +114,17 @@ export function GithubDeployments() {
         <button className="ghost" type="button" onClick={() => void load()} disabled={!feed}>
           Refresh
         </button>
+        <button className="primary" type="button" onClick={() => void dispatch("ci")} disabled={busy}>
+          Run CI
+        </button>
+        <button className="ghost" type="button" onClick={() => void dispatch("deploy")} disabled={busy}>
+          Deploy main
+        </button>
+        {active && (
+          <button className="danger" type="button" onClick={() => void cancel()} disabled={busy}>
+            Cancel run
+          </button>
+        )}
       </div>
       {!feed && <div className="skeleton" aria-label="Loading GitHub Actions runs" />}
       {error && <p className="banner bad" role="alert">{error}</p>}

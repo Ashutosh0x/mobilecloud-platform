@@ -19,7 +19,7 @@ import { dnshubRoute, HubError as DnsHubError } from "./dnshub.ts";
 import { collectChainHealth } from "./chain-monitor.ts";
 import { collectAnalytics, collectHost, collectMetrics } from "./metrics.ts";
 import { collectSubsystems } from "./health.ts";
-import { readGithubDeployments } from "./github-deploy.ts";
+import { cancelGithubRun, dispatchGithubWorkflow, readGithubDeployments } from "./github-deploy.ts";
 import {
   approvedRequestOrigin,
   effectiveOrigin,
@@ -3013,6 +3013,28 @@ async function route(req: Request, parts: string[], requestId: string): Promise<
 
   if (key === "GET deployments/github") {
     return { response: json(await readGithubDeployments()), status: 200, owner };
+  }
+
+  if (key === "POST deployments/github/dispatch") {
+    if (role !== "owner") throw new RequestError(403, "Only an account owner may start a production workflow.");
+    requireCsrf(req, auth);
+    requireRecentLogin(auth);
+    const input = await body(req, 4096);
+    const workflow = str(input.workflow) || "ci";
+    const result = await dispatchGithubWorkflow(workflow, str(input.ref) || "main");
+    if (!result.ok) throw new RequestError(result.status, result.reason);
+    log(owner, "info", "deployments", `dispatched GitHub workflow ${result.workflow} on ${result.ref}`);
+    return { response: json({ ok: true, workflow: result.workflow, ref: result.ref }), status: 202, owner };
+  }
+
+  if (method === "POST" && parts[0] === "deployments" && parts[1] === "github" && parts[2] && parts[3] === "cancel") {
+    if (role !== "owner") throw new RequestError(403, "Only an account owner may cancel a workflow.");
+    requireCsrf(req, auth);
+    requireRecentLogin(auth);
+    const result = await cancelGithubRun(Number(parts[2]));
+    if (!result.ok) throw new RequestError(result.status, result.reason);
+    log(owner, "warn", "deployments", `cancelled GitHub run ${parts[2]}`);
+    return { response: json({ ok: true, runId: Number(parts[2]) }), status: 202, owner };
   }
 
   if (key === "POST deployments") {
