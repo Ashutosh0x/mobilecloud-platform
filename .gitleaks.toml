@@ -1,0 +1,12 @@
+# Gitleaks configuration for MobileCloud.
+#
+# The only allowlisted path is a historical public-testnet baseline capture.
+# It is not a production credential, but it must not be copied into new files.
+# If the value is ever confirmed to be a live credential, rotate it and remove
+# this allowlist instead of keeping the exception.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Public Stellar testnet baseline fixture; contains no production credential"
+paths = ['''audit/TESTNET_BASELINE_2026-11-21/state/instance_resp.json''']

@@ -13,6 +13,9 @@
     "start:web": "next start --port 3210",
     "test": "node --experimental-strip-types --test --test-concurrency=1 lib/server/*.test.ts"
   },
+  "overrides": {
+    "postcss": "8.5.34"
+  },
   "dependencies": {
     "@phosphor-icons/react": "^2.1.10",
     "@xmldom/xmldom": "^0.9.12",
