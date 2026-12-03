@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">FurlPay Edge Node</string>
+
+    <string name="edge_channel_name">FurlPay Edge Node Status</string>
+    <string name="edge_channel_desc">Persistent status for the FurlPay secondary compute node.</string>
+
+    <string name="sync_channel_name">FurlPay Multi-Device Sync</string>
+    <string name="sync_channel_desc">Live catch-up progress while reconciling missed deltas.</string>
+
+    <string name="notif_action_pause">Pause Node</string>
+    <string name="notif_action_sync_now">Sync Now</string>
+    <string name="notif_title">FurlPay MobileCloud Node</string>
+</resources>

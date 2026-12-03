@@ -1,0 +1,72 @@
+# FurlPay MobileCloud — self-healing container stack for the Windows 11 primary node.
+#
+# Deploy inside WSL2 at: /opt/furlpay/compose.yaml
+#
+# Design guarantees:
+#   * restart: unless-stopped   -> containers come back after daemon/host restart
+#   * read_only + tmpfs /tmp    -> immutable root filesystem, writable scratch only
+#   * no-new-privileges:true    -> no privilege escalation from inside the container
+#   * /healthz healthchecks      -> Docker health state drives the autoheal sidecar
+#
+# The `furlpay-edge-api` service hosts `pc-sync-agent`, whose GET /healthz returns
+# 503 (catching_up / draining) until local_seq == head_seq. That is what Cloudflare's
+# load-balancer monitor reads before routing live traffic to this PC.
+services:
+  furlpay-web:
+    image: ghcr.io/furlpay/web-frontend:2026.11
+    container_name: furlpay-web
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      NODE_ROLE: "primary-pc"
+      CONTROL_PLANE_URL: "https://control.furlpay.example"
+      ALLOW_LOCAL_LEDGER: "false"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/healthz | grep -q '\"status\":\"healthy\"'"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 15s
+
+  furlpay-edge-api:
+    image: ghcr.io/furlpay/edge-api:2026.11
+    container_name: furlpay-edge-api
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      NODE_ROLE: "primary-pc"
+      CONTROL_PLANE_URL: "https://control.furlpay.example"
+      ALLOW_LOCAL_LEDGER: "false"
+    ports:
+      - "127.0.0.1:8443:8443"
+    volumes:
+      - /opt/furlpay/certs:/certs:ro
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8443/healthz | grep -q '\"status\":\"healthy\"'"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 20s
+
+  # Autoheal sidecar restarts any container whose Docker healthcheck turns
+  # 'unhealthy' (e.g. the edge API stuck in the catching_up readiness gate).
+  autoheal:
+    image: willfarrell/autoheal:latest
+    container_name: furlpay-autoheal
+    restart: unless-stopped
+    environment:
+      AUTOHEAL_CONTAINER_LABEL: "all"
+      AUTOHEAL_INTERVAL: "10"
+      AUTOHEAL_START_PERIOD: "30"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock

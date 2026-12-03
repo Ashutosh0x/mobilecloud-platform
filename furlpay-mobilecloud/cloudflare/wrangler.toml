@@ -1,0 +1,32 @@
+# FurlPay MobileCloud 2026 - Cloudflare edge router + Durable Objects
+# Worker entry forwards WebSocket upgrades to the Sync Coordinator DO and
+# reverse-tunnels failover traffic to the Android secondary edge node.
+name = "furlpay-edge-router"
+main = "src/index.ts"
+compatibility_date = "2026-08-01"
+
+# ---------------------------------------------------------------------------
+# Environment bindings
+# ---------------------------------------------------------------------------
+[vars]
+PC_ORIGIN_URL = "https://pc-origin.furlpay.internal"
+
+# ---------------------------------------------------------------------------
+# Durable Object bindings (class names must match the exported classes in src/)
+# ---------------------------------------------------------------------------
+[[durable_objects.bindings]]
+name = "MOBILE_EDGE_TUNNEL_DO"
+class_name = "MobileEdgeTunnelDO"
+
+[[durable_objects.bindings]]
+name = "FURPAY_SYNC_COORDINATOR_DO"
+class_name = "FurlPaySyncCoordinatorDO"
+
+# ---------------------------------------------------------------------------
+# SQLite-backed Durable Object migrations (2026 storage backend).
+# Both classes are declared as SQLite classes so WebSocket hibernation +
+# ctx.storage.sql are available without legacy key-value migration.
+# ---------------------------------------------------------------------------
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["MobileEdgeTunnelDO", "FurlPaySyncCoordinatorDO"]

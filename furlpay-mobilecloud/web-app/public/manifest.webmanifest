@@ -1,0 +1,19 @@
+{
+  "name": "FurlPay MobileCloud",
+  "short_name": "FurlPay",
+  "description": "Offline-first FurlPay MobileCloud web client with continuous multi-device sync.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#020D0B",
+  "theme_color": "#020D0B",
+  "icons": [
+    {
+      "src": "/icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

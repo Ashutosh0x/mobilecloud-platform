@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  FurlPay MobileCloud - Android 17 QPR2 (SDK 37.2) declarative app memory budgets.
+
+  This manifest fragment is merged into the main manifest ONLY when the build is
+  invoked with `-Pfurlpay.qpr2MemoryBudget=true` (see app/build.gradle.kts). It is
+  kept out of the default build because the AAPT2 shipped with the Android SDK 36
+  toolchain rejects the forward-looking <memory-budget> element and would fail the
+  `processDebugResources` / `processReleaseResources` task.
+
+  On a toolchain that provides an Android 17 QPR2 (API 37 / SDK 37.2) platform,
+  these budgets let the OS reclaim cold pages of the edge node via cgroups v2
+  `memory.high` (zRAM paging) instead of abruptly killing the service under memory
+  pressure, which is exactly the `MemoryLimiter:AnonSwap` exit reason the recovery
+  watchdog watches for (see NodeProtectionHelper.recentExitReasons()).
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <application>
+
+        <!-- Declarative per-state memory budgets (Android 17 QPR2). -->
+        <memory-budget
+            android:state="foreground"
+            android:targetMemorySize="120MB" />
+        <memory-budget
+            android:state="perceptible"
+            android:targetMemorySize="64MB" />
+        <memory-budget
+            android:state="background"
+            android:targetMemorySize="24MB" />
+
+    </application>
+</manifest>

@@ -1,0 +1,80 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  FurlPay MobileCloud - Android Secondary Edge Compute Node
+  Android 15/16/17 + QPR2 (see Architecture & Implementation Report, section 6.1).
+
+  Design rules enforced here:
+    * No `dataSync` FGS (banned from BOOT_COMPLETED on API 35+ and capped at 6h/24h).
+      The always-on edge node uses `specialUse` with an explicit subtype justification.
+    * POST_PROMOTED_NOTIFICATIONS backs the Android 16+ Live Update catch-up pill.
+    * QPR2 declarative <memory-budget> tags let the OS reclaim inactive pages via
+      cgroups v2 `memory.high` before it would abruptly kill the service.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Android 16+ promoted / Live Update notifications for catch-up reconciliation. -->
+    <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Only declared for enterprise / sideloaded core-functionality fleets. -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+
+    <application
+        android:name=".FurlPayApp"
+        android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="false"
+        android:icon="@drawable/ic_launcher"
+        android:label="@string/app_name"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.FurlPayEdge"
+        tools:targetApi="36">
+
+        <!--
+          Android 17 QPR2 (SDK 37.2) declarative memory budgets
+          (`<memory-budget state=… targetMemorySize=…/>`).
+          AAPT2 in the available SDK 36 toolchain rejects the forward-looking
+          <memory-budget> element, so these are kept in the variant manifest
+          `src/qpr2/AndroidManifest.xml` and merged only when building against
+          compileSdk >= 37 (`-Pfurlpay.qpr2MemoryBudget=true`). See app/build.gradle.kts.
+        -->
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode"
+            android:launchMode="singleTop"
+            android:theme="@style/Theme.FurlPayEdge">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <service
+            android:name=".service.FurlPayEdgeService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="User-enabled distributed edge compute node maintaining a persistent outbound mTLS WebSocket link and health heartbeats while the device is powered on and connected." />
+        </service>
+
+        <receiver
+            android:name=".recovery.BootAndPackageReceiver"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+    </application>
+</manifest>

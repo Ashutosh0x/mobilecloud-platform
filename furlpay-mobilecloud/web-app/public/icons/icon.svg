@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="FurlPay">
+  <rect width="512" height="512" rx="112" fill="#020D0B"/>
+  <path d="M150 356V156h212v56H214v40h120v56H214v48z" fill="#00DDB5"/>
+  <circle cx="360" cy="332" r="34" fill="#45E6B0"/>
+</svg>

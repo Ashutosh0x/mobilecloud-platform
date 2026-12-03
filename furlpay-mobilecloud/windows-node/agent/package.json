@@ -1,0 +1,25 @@
+{
+  "name": "furlpay-pc-sync-agent",
+  "version": "2026.11.0",
+  "private": true,
+  "type": "module",
+  "description": "FurlPay MobileCloud Windows 11 primary-node sync agent: outbound mTLS WebSocket to the Sync Coordinator DO, catch-up readiness gate (/healthz), and maintenance drain (/ops/drain).",
+  "license": "UNLICENSED",
+  "main": "dist/pc-sync-agent.js",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit",
+    "start": "node --enable-source-maps dist/pc-sync-agent.js"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.7.5",
+    "@types/ws": "^8.5.12",
+    "typescript": "^5.6.3"
+  }
+}

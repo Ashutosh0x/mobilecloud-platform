@@ -1,0 +1,38 @@
+# FurlPay MobileCloud — cloudflared tunnel configuration for the Windows 11 primary node.
+#
+# Deploy to (NT AUTHORITY\SYSTEM profile):
+#   C:\Windows\System32\config\systemprofile\.cloudflared\config.yml
+#
+# <PC_TUNNEL_UUID> is a documented substitution token: replace it with the UUID
+# printed by `cloudflared tunnel create furlpay-pc-primary` on this machine.
+#
+# The api.furlpay.example ingress uses ORIGIN mTLS: cloudflared presents/validates
+# a client certificate against the local backend CA so only cloudflared (not other
+# local processes) can reach the edge API on 127.0.0.1:8443.
+
+tunnel: <PC_TUNNEL_UUID>
+credentials-file: C:\Windows\System32\config\systemprofile\.cloudflared\<PC_TUNNEL_UUID>.json
+
+# Use QUIC (UDP/7844) for lower latency and better loss recovery than http2.
+protocol: quic
+# Retry tunnel connection up to 10 times before giving up to the service manager.
+retries: 10
+
+ingress:
+  # Public web app -> local static/web frontend (plain HTTP, loopback only).
+  - hostname: app.furlpay.example
+    service: http://127.0.0.1:8080
+    originRequest:
+      connectTimeout: 5s
+      keepAliveConnections: 100
+
+  # Public edge API -> local edge API over origin mTLS (loopback only, HTTPS).
+  - hostname: api.furlpay.example
+    service: https://127.0.0.1:8443
+    originRequest:
+      # Local origin mTLS so only cloudflared can talk to the local backend.
+      caPool: C:\FurlPay\certs\internal-ca.crt
+      originServerName: pc-edge.furlpay.internal
+
+  # Catch-all: any other hostname is rejected with a plain 404.
+  - service: http_status:404

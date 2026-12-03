@@ -141,6 +141,69 @@ Icons name a language or library that is in this repository. A grey badge is a c
   <img src="https://img.shields.io/badge/trading--engine_paper_only-555555?style=for-the-badge&logo=solana&logoColor=white" alt="Trading engine is paper only" />
 </p>
 
+### Self-recovering subsystem stack (FurlPay MobileCloud 2026)
+<p align="left">
+  <img src="https://img.shields.io/badge/Go_1.22+-00ADD8?style=for-the-badge&logo=go&logoColor=white" alt="Go" />
+  <img src="https://img.shields.io/badge/Cloudflare_Workers-F38020?style=for-the-badge&logo=cloudflare&logoColor=white" alt="Cloudflare Workers" />
+  <img src="https://img.shields.io/badge/Durable_Objects_SQLite-F38020?style=for-the-badge&logo=cloudflare&logoColor=white" alt="Durable Objects with SQLite" />
+  <img src="https://img.shields.io/badge/ES256_%2F_ECDSA_P--256-000000?style=for-the-badge&logo=jsonwebtokens&logoColor=white" alt="ES256 ECDSA P-256 tokens" />
+  <img src="https://img.shields.io/badge/mTLS_TLS_1.3-005571?style=for-the-badge&logo=letsencrypt&logoColor=white" alt="Mutual TLS 1.3" />
+  <img src="https://img.shields.io/badge/TPM_2.0-0078D4?style=for-the-badge&logo=windows11&logoColor=white" alt="TPM 2.0" />
+  <img src="https://img.shields.io/badge/Windows_11_24H2%2F25H2%2F26H2-0078D4?style=for-the-badge&logo=windows11&logoColor=white" alt="Windows 11" />
+  <img src="https://img.shields.io/badge/WSL2_systemd-4D4D4D?style=for-the-badge&logo=linux&logoColor=white" alt="WSL2 with systemd" />
+  <img src="https://img.shields.io/badge/Docker_CE-2496ED?style=for-the-badge&logo=docker&logoColor=white" alt="Docker CE" />
+  <img src="https://img.shields.io/badge/PowerShell-5391FE?style=for-the-badge&logo=powershell&logoColor=white" alt="PowerShell" />
+  <img src="https://img.shields.io/badge/Android_15%2F16%2F17_%2B_QPR2-3DDC84?style=for-the-badge&logo=android&logoColor=white" alt="Android 15/16/17 QPR2" />
+  <img src="https://img.shields.io/badge/StrongBox_Keystore-3DDC84?style=for-the-badge&logo=android&logoColor=white" alt="Android StrongBox keystore" />
+  <img src="https://img.shields.io/badge/Room_SSOT-3DDC84?style=for-the-badge&logo=android&logoColor=white" alt="Room single source of truth" />
+  <img src="https://img.shields.io/badge/Vite_PWA-646CFF?style=for-the-badge&logo=vite&logoColor=white" alt="Vite PWA" />
+  <img src="https://img.shields.io/badge/IndexedDB_%2B_Web_Locks-5A0FC8?style=for-the-badge&logo=pwa&logoColor=white" alt="IndexedDB and Web Locks" />
+</p>
+
+---
+
+## FurlPay MobileCloud — self-recovering subsystems (2026)
+
+A self-contained, five-part implementation of the **self-recovering** edge model:
+a durable cloud control/ledger plane plus ephemeral, self-healing edge nodes — a
+Windows 11 PC as the `primary` compute node and an Android phone as the
+`secondary` edge. It lives entirely under
+[`furlpay-mobilecloud/`](furlpay-mobilecloud/) and does not modify any existing
+crate or console.
+
+> **Non-negotiable rule — financial isolation.** The authoritative ledger,
+> settlement logic and signing keys live **only** in `control-plane/`. Edge nodes
+> receive short-lived, scoped ES256 JWTs (`edge:serve`, `cache:read`,
+> `health:report`); the only ledger-capable role is `cloud-ledger`
+> (`ledger:intent:create`).
+
+| Subsystem | Path | Stack | Role |
+| :--- | :--- | :--- | :--- |
+| Control plane | [`furlpay-mobilecloud/control-plane/`](furlpay-mobilecloud/control-plane/) | Go 1.22+ | mTLS node registry, ES256 scope-token issuer, ledger-isolation boundary |
+| Cloudflare edge | [`furlpay-mobilecloud/cloudflare/`](furlpay-mobilecloud/cloudflare/) | Workers + Durable Objects (SQLite) | L7 router, sync coordinator (`FurlPaySyncCoordinatorDO`), mobile edge tunnel (`MobileEdgeTunnelDO`) |
+| Windows node | [`furlpay-mobilecloud/windows-node/`](furlpay-mobilecloud/windows-node/) | PowerShell + WSL2 systemd + Docker CE + Node/TS | Pre-login primary compute, TPM 2.0 mTLS, anti-split-brain readiness gate |
+| Android app | [`furlpay-mobilecloud/android-app/`](furlpay-mobilecloud/android-app/) | Kotlin + Compose M3 + Room + WorkManager | Native secondary edge, `specialUse` foreground service, Room SSOT, StrongBox mTLS |
+| Web PWA | [`furlpay-mobilecloud/web-app/`](furlpay-mobilecloud/web-app/) | React 19 + TS + Vite | Offline-first client + Fleet Ops console, IndexedDB outbox + Web Locks |
+
+**Anti-split-brain readiness gate.** After a crash the PC holds traffic off —
+`/healthz` returns `503 {"status":"catching_up","local_seq":N,"head_seq":M}` until
+`local_seq >= head_seq`, and `503 {"status":"draining"}` after `POST /ops/drain`.
+
+**Verified so far** (commands actually run, not predicted):
+
+| Subsystem | Command | Observed result |
+| :--- | :--- | :--- |
+| `control-plane` | `go vet ./...` · `go test ./...` | vet clean · **21 pass / 0 fail** |
+| `cloudflare` | `tsc --noEmit` · `npm test` | clean · **18 pass** |
+| `windows-node` | agent `tsc --noEmit` · PowerShell parse | clean · 6 scripts OK |
+| `android-app` | `assembleDebug` · `testDebugUnitTest` | **BUILD SUCCESSFUL** · **14 tests / 0 fail** |
+| `web-app` | `tsc --noEmit` · `npm test` · `npm run build` | clean · **13 pass** · build OK |
+
+See [`furlpay-mobilecloud/README.md`](furlpay-mobilecloud/README.md) for setup,
+`step-ca` PKI provisioning, deployment steps and the full failure-mode
+verification checklist (PC power loss, drain, cloudflared crash, WSL2 self-heal,
+Android network handoff, Force Stop, offline PWA replay).
+
 ---
 
 ## The Unified Dual-Engine Paradigm

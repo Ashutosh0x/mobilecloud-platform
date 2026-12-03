@@ -1,0 +1,18 @@
+# %UserProfile%\.wslconfig  (on the Windows host)
+#
+# Deploy this file to the Windows profile that owns the WSL2 distribution,
+# then run `wsl --shutdown` from PowerShell to apply the resource bounds.
+#
+# These bounds cap the WSL2 utility VM so the always-on container host cannot
+# starve the interactive Windows desktop. vmIdleTimeout / instanceIdleTimeout
+# keep the VM / distribution alive for 24h when idle; this is paired with the
+# persistent `wsl.exe ... sleep infinity` keepalive launched at boot.
+
+[wsl2]
+memory=6GB
+processors=4
+swap=2GB
+vmIdleTimeout=86400000
+
+[general]
+instanceIdleTimeout=86400000
