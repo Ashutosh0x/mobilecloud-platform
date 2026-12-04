@@ -21,18 +21,20 @@ use anyhow::{Context as _, Result};
 use bytes::Bytes;
 use dashmap::DashMap;
 use ed25519_dalek::VerifyingKey;
-use futures_util::{AsyncReadExt, AsyncWriteExt, SinkExt, StreamExt};
+use futures_util::{AsyncWriteExt, SinkExt, StreamExt};
 use http_body_util::Full;
 use hyper::body::Incoming;
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Request, Response, StatusCode};
 use std::collections::{HashMap, HashSet};
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::net::TcpListener;
 use tokio_tungstenite::tungstenite::Message;
+use tokio_util::compat::FuturesAsyncReadCompatExt;
 use tracing::{error, info, warn};
 use yamux::Control;
 
@@ -204,14 +206,55 @@ fn shield_state() -> &'static mobilecloud_shield::middleware::ShieldState {
             window_duration: Duration::from_secs(60),
             cleanup_interval: Duration::from_secs(120),
         });
-        let mut blocklist = Blocklist::new();
+        let blocklist = Blocklist::new();
         if let Ok(path) = std::env::var("MOBILECLOUD_SHIELD_BLOCKLIST") {
             if let Err(error) = blocklist.load_from_file(std::path::Path::new(&path)) {
                 warn!(%path, %error, "shield: could not load the blocklist");
             }
         }
-        ShieldState::new(blocklist, limiter, WafEngine::with_defaults())
+        let trusted_proxies = parse_trusted_proxies(
+            std::env::var("MOBILECLOUD_SHIELD_TRUSTED_PROXIES")
+                .ok()
+                .as_deref(),
+        );
+        ShieldState {
+            blocklist,
+            rate_limiter: limiter,
+            waf: Arc::new(WafEngine::with_defaults()),
+            trusted_proxies: Arc::new(trusted_proxies),
+        }
     })
+}
+
+fn parse_trusted_proxies(raw: Option<&str>) -> HashSet<IpAddr> {
+    let mut set = HashSet::new();
+    let Some(raw) = raw else {
+        return set;
+    };
+    for token in raw.split([',', ' ', '\t', '\n', '\r']) {
+        let trimmed = token.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        match trimmed.parse::<IpAddr>() {
+            Ok(ip) => {
+                set.insert(ip);
+            }
+            Err(_) => {
+                warn!(entry = %trimmed, "shield: ignoring invalid MOBILECLOUD_SHIELD_TRUSTED_PROXIES entry");
+            }
+        }
+    }
+    set
+}
+
+fn ensure_shield_cleanup_started() {
+    static CLEANUP_STARTED: AtomicBool = AtomicBool::new(false);
+    if tokio::runtime::Handle::try_current().is_ok()
+        && !CLEANUP_STARTED.swap(true, Ordering::SeqCst)
+    {
+        shield_state().rate_limiter.start_cleanup_task();
+    }
 }
 
 // ───────────────────── relay config ─────────────────────────────
@@ -260,6 +303,7 @@ impl TunnelRelay {
     ///
     /// This method never returns under normal operation.
     pub async fn run(&self) -> Result<()> {
+        ensure_shield_cleanup_started();
         let registry = self.registry.clone();
         let config = self.config.clone();
         let replay_cache = self.replay_cache.clone();
@@ -324,7 +368,7 @@ async fn listen_tunnel(
 
         let registry = registry.clone();
         let authorized_keys = config.authorized_keys.clone();
-    let relay_id = config.relay_id.clone();
+        let relay_id = config.relay_id.clone();
         let replay_cache = replay_cache.clone();
 
         tokio::spawn(async move {
@@ -389,7 +433,7 @@ async fn handle_tunnel_connection(
         );
         let ctl = ControlMessage::Error(err_msg.clone());
         let _ = ws_write
-            .send(Message::Text(serde_json::to_string(&ctl).unwrap().into()))
+            .send(Message::Text(serde_json::to_string(&ctl).unwrap()))
             .await;
         anyhow::bail!(err_msg);
     }
@@ -408,7 +452,7 @@ async fn handle_tunnel_connection(
         warn!(%err_msg, "unsupported handshake protocol");
         let ctl = ControlMessage::Error(err_msg.clone());
         let _ = ws_write
-            .send(Message::Text(serde_json::to_string(&ctl).unwrap().into()))
+            .send(Message::Text(serde_json::to_string(&ctl).unwrap()))
             .await;
         anyhow::bail!(err_msg);
     }
@@ -424,7 +468,7 @@ async fn handle_tunnel_connection(
         warn!(%err_msg, "handshake relay mismatch");
         let ctl = ControlMessage::Error(err_msg.clone());
         let _ = ws_write
-            .send(Message::Text(serde_json::to_string(&ctl).unwrap().into()))
+            .send(Message::Text(serde_json::to_string(&ctl).unwrap()))
             .await;
         anyhow::bail!(err_msg);
     }
@@ -435,7 +479,7 @@ async fn handle_tunnel_connection(
     if let Err(e) = validate_services(&handshake.services) {
         let ctl = ControlMessage::Error(e.to_string());
         let _ = ws_write
-            .send(Message::Text(serde_json::to_string(&ctl).unwrap().into()))
+            .send(Message::Text(serde_json::to_string(&ctl).unwrap()))
             .await;
         return Err(e);
     }
@@ -467,7 +511,7 @@ async fn handle_tunnel_connection(
     if !verified {
         let ctl = ControlMessage::Error("unauthorized: signature verification failed".to_string());
         let _ = ws_write
-            .send(Message::Text(serde_json::to_string(&ctl).unwrap().into()))
+            .send(Message::Text(serde_json::to_string(&ctl).unwrap()))
             .await;
         anyhow::bail!("unauthorized tunnel client {}", handshake.client_id);
     }
@@ -476,7 +520,7 @@ async fn handle_tunnel_connection(
     if let Err(e) = validate_nonce(&handshake.nonce) {
         let ctl = ControlMessage::Error(e.to_string());
         let _ = ws_write
-            .send(Message::Text(serde_json::to_string(&ctl).unwrap().into()))
+            .send(Message::Text(serde_json::to_string(&ctl).unwrap()))
             .await;
         return Err(e);
     }
@@ -485,7 +529,7 @@ async fn handle_tunnel_connection(
     if let Err(e) = replay_cache.check_and_insert(&handshake.nonce) {
         let ctl = ControlMessage::Error(e.to_string());
         let _ = ws_write
-            .send(Message::Text(serde_json::to_string(&ctl).unwrap().into()))
+            .send(Message::Text(serde_json::to_string(&ctl).unwrap()))
             .await;
         return Err(e);
     }
@@ -495,7 +539,7 @@ async fn handle_tunnel_connection(
     // 5. Send handshake acknowledgement
     let ack = ControlMessage::HeartbeatAck { seq: 0 };
     ws_write
-        .send(Message::Text(serde_json::to_string(&ack).unwrap().into()))
+        .send(Message::Text(serde_json::to_string(&ack).unwrap()))
         .await?;
 
     // 6. Reunite WS stream and set up yamux (server mode)
@@ -513,11 +557,7 @@ async fn handle_tunnel_connection(
     let control = conn.control();
 
     // 7. Register services in the global registry
-    let service_names: Vec<String> = handshake
-        .services
-        .iter()
-        .map(|s| s.name.clone())
-        .collect();
+    let service_names: Vec<String> = handshake.services.iter().map(|s| s.name.clone()).collect();
 
     // A service name belongs to the key that registered it. A client that is
     // allowed to connect still cannot take a name another client owns.
@@ -601,6 +641,7 @@ async fn drive_yamux_connection(
 /// Accept incoming HTTP requests from the public internet and route
 /// them to tunnel clients via yamux substreams.
 async fn listen_public(config: RelayConfig, registry: ServiceRegistry) -> Result<()> {
+    ensure_shield_cleanup_started();
     let listener = TcpListener::bind(config.public_addr)
         .await
         .context("failed to bind public listener")?;
@@ -624,6 +665,7 @@ async fn listen_public(config: RelayConfig, registry: ServiceRegistry) -> Result
             if let Err(e) = http1::Builder::new()
                 .preserve_header_case(true)
                 .serve_connection(hyper_util::rt::TokioIo::new(tcp_stream), service)
+                .with_upgrades()
                 .await
             {
                 tracing::debug!(%peer_addr, %e, "HTTP connection ended");
@@ -632,20 +674,193 @@ async fn listen_public(config: RelayConfig, registry: ServiceRegistry) -> Result
     }
 }
 
-/// Handle a single public HTTP request.
-///
-/// 1. Extract the service name from the `Host` header.
-/// 2. Look up the yamux `Control` in the registry.
-/// 3. Read and inspect the request body.
-/// 4. Open a yamux substream to the client.
-/// 5. Write the service name header + raw HTTP request.
-/// 6. Read the response from the substream and return it.
+const MAX_RESPONSE_HEAD_BYTES: usize = 64 * 1024;
+const MAX_RESPONSE_HEADERS: usize = 128;
+
+fn is_websocket_upgrade_parts(parts: &hyper::http::request::Parts) -> bool {
+    if parts.method != hyper::Method::GET {
+        return false;
+    }
+    let has_upgrade_conn = parts
+        .headers
+        .get_all(hyper::header::CONNECTION)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .any(|token| token.trim().eq_ignore_ascii_case("upgrade"));
+    let is_ws = parts
+        .headers
+        .get(hyper::header::UPGRADE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("websocket"));
+    has_upgrade_conn && is_ws
+}
+
+fn resolve_verified_client_ip(
+    headers: &hyper::HeaderMap,
+    peer_addr: SocketAddr,
+    trusted_proxies: &HashSet<IpAddr>,
+) -> IpAddr {
+    if trusted_proxies.contains(&peer_addr.ip()) {
+        if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
+            if let Some(ip) = xff
+                .split(',')
+                .next()
+                .and_then(|first| first.trim().parse::<IpAddr>().ok())
+            {
+                return ip;
+            }
+        }
+        for name in ["x-real-ip", "cf-connecting-ip", "x-mobilecloud-client-ip"] {
+            if let Some(ip) = headers
+                .get(name)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.trim().parse::<IpAddr>().ok())
+            {
+                return ip;
+            }
+        }
+    }
+    peer_addr.ip()
+}
+
+fn is_hop_by_hop_header(lower_name: &str, connection_tokens: &HashSet<String>) -> bool {
+    matches!(
+        lower_name,
+        "connection"
+            | "keep-alive"
+            | "proxy-authenticate"
+            | "proxy-authorization"
+            | "proxy-connection"
+            | "te"
+            | "trailers"
+            | "transfer-encoding"
+            | "upgrade"
+    ) || connection_tokens.contains(lower_name)
+}
+
+fn is_spoofable_forwarding_header(lower_name: &str) -> bool {
+    matches!(
+        lower_name,
+        "x-forwarded-for"
+            | "x-forwarded-host"
+            | "x-forwarded-proto"
+            | "x-real-ip"
+            | "cf-connecting-ip"
+            | "x-mobilecloud-client-ip"
+            | "forwarded"
+    )
+}
+
+fn contains_ctl_or_newline(bytes: &[u8]) -> bool {
+    bytes
+        .iter()
+        .any(|&b| b == b'\r' || b == b'\n' || b == 0)
+}
+
+fn serialize_outbound_request(
+    parts: &hyper::http::request::Parts,
+    peer_addr: SocketAddr,
+    trusted_proxies: &HashSet<IpAddr>,
+    verified_client_ip: IpAddr,
+    host: &str,
+    body_len: usize,
+    websocket: bool,
+) -> std::result::Result<Vec<u8>, &'static str> {
+    let target = parts
+        .uri
+        .path_and_query()
+        .map(|pq| pq.as_str())
+        .unwrap_or("/");
+    if contains_ctl_or_newline(target.as_bytes())
+        || contains_ctl_or_newline(parts.method.as_str().as_bytes())
+    {
+        return Err("invalid request line characters");
+    }
+
+    let mut connection_tokens = HashSet::new();
+    for val in parts.headers.get_all(hyper::header::CONNECTION) {
+        let Ok(s) = val.to_str() else {
+            return Err("invalid Connection header encoding");
+        };
+        for tok in s.split(',') {
+            let norm = tok.trim().to_ascii_lowercase();
+            if !norm.is_empty() {
+                connection_tokens.insert(norm);
+            }
+        }
+    }
+
+    let mut out = Vec::with_capacity(512);
+    out.extend_from_slice(format!("{} {} HTTP/1.1\r\n", parts.method, target).as_bytes());
+
+    let from_trusted_proxy = trusted_proxies.contains(&peer_addr.ip());
+
+    for (name, value) in parts.headers.iter() {
+        let lower = name.as_str().to_ascii_lowercase();
+        let val_str = value.to_str().map_err(|_| "invalid non-UTF8 header")?;
+        if contains_ctl_or_newline(name.as_str().as_bytes())
+            || contains_ctl_or_newline(val_str.as_bytes())
+        {
+            return Err("invalid CRLF in request header");
+        }
+        if websocket && (lower == "upgrade" || lower.starts_with("sec-websocket-")) {
+            out.extend_from_slice(format!("{}: {}\r\n", name.as_str(), val_str).as_bytes());
+            continue;
+        }
+        if is_hop_by_hop_header(&lower, &connection_tokens)
+            || lower == "content-length"
+            || is_spoofable_forwarding_header(&lower)
+        {
+            continue;
+        }
+        out.extend_from_slice(format!("{}: {}\r\n", name.as_str(), val_str).as_bytes());
+    }
+
+    if websocket {
+        out.extend_from_slice(b"Connection: Upgrade\r\n");
+    } else {
+        out.extend_from_slice(b"Connection: close\r\n");
+        let needs_explicit_length = body_len > 0
+            || matches!(
+                parts.method,
+                hyper::Method::POST | hyper::Method::PUT | hyper::Method::PATCH
+            );
+        if needs_explicit_length {
+            out.extend_from_slice(format!("Content-Length: {body_len}\r\n").as_bytes());
+        }
+    }
+
+    // Set canonical forwarding headers from verified peer/proxy attribution only.
+    out.extend_from_slice(format!("X-Real-Ip: {verified_client_ip}\r\n").as_bytes());
+    out.extend_from_slice(format!("X-Forwarded-For: {verified_client_ip}\r\n").as_bytes());
+    if !host.is_empty() && !contains_ctl_or_newline(host.as_bytes()) {
+        out.extend_from_slice(format!("X-Forwarded-Host: {host}\r\n").as_bytes());
+    }
+    let proto = if from_trusted_proxy {
+        parts
+            .headers
+            .get("x-forwarded-proto")
+            .and_then(|v| v.to_str().ok())
+            .filter(|v| v.eq_ignore_ascii_case("https") || v.eq_ignore_ascii_case("http"))
+            .map(|v| v.to_ascii_lowercase())
+            .unwrap_or_else(|| "http".to_string())
+    } else {
+        "http".to_string()
+    };
+    out.extend_from_slice(format!("X-Forwarded-Proto: {proto}\r\n").as_bytes());
+    out.extend_from_slice(b"\r\n");
+    Ok(out)
+}
+
 async fn handle_public_request(
-    req: Request<Incoming>,
+    mut req: Request<Incoming>,
     peer_addr: SocketAddr,
     domain: &str,
     registry: &ServiceRegistry,
 ) -> Result<Response<Full<Bytes>>, hyper::Error> {
+    ensure_shield_cleanup_started();
+
     // A ceiling on requests in flight. The public listener needs no
     // credential, so this is what bounds how much memory an unauthenticated
     // client can make the relay hold at once.
@@ -657,15 +872,27 @@ async fn handle_public_request(
         ));
     };
 
-    // The shield's checks: blocklist, per-IP rate limit, WAF. The head is
-    // inspected here; the body is inspected in the second phase, once it has
-    // been read.
-    let (parts, body) = req.into_parts();
-    let peer = parts
+    // Prepare upgrade handle before moving parts if this is a WebSocket upgrade.
+    let on_upgrade = if req.method() == hyper::Method::GET
+        && req
+            .headers()
+            .get(hyper::header::UPGRADE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("websocket"))
+    {
+        Some(hyper::upgrade::on(&mut req))
+    } else {
+        None
+    };
+
+    // The shield's checks: blocklist, per-IP rate limit, WAF. Attach ConnectInfo
+    // and pass peer_addr explicitly so rate limits/blocklist use real peer IPs.
+    let (mut parts, body) = req.into_parts();
+    parts
         .extensions
-        .get::<mobilecloud_shield::middleware::ConnectInfo<std::net::SocketAddr>>()
-        .map(|info| info.0);
-    match mobilecloud_shield::middleware::evaluate(&parts, peer, shield_state(), None) {
+        .insert(mobilecloud_shield::middleware::ConnectInfo(peer_addr));
+    let shield = shield_state();
+    match mobilecloud_shield::middleware::evaluate(&parts, Some(peer_addr), shield, None) {
         mobilecloud_shield::middleware::Verdict::Allow => {}
         mobilecloud_shield::middleware::Verdict::Blocked { reason } => {
             warn!(%reason, "shield: blocked by the blocklist");
@@ -786,6 +1013,24 @@ async fn handle_public_request(
         }
     }
 
+    let is_ws = on_upgrade.is_some() && is_websocket_upgrade_parts(&parts);
+    let verified_client_ip = resolve_verified_client_ip(&parts.headers, peer_addr, &shield.trusted_proxies);
+    let serialized_head = match serialize_outbound_request(
+        &parts,
+        peer_addr,
+        &shield.trusted_proxies,
+        verified_client_ip,
+        host,
+        request_body.len(),
+        is_ws,
+    ) {
+        Ok(bytes) => bytes,
+        Err(reason) => {
+            warn!(%peer_addr, %reason, "rejecting malformed outbound HTTP request");
+            return Ok(error_response(StatusCode::BAD_REQUEST, reason));
+        }
+    };
+
     // Open a yamux substream to the tunnel client
     let mut stream = match control.open_stream().await {
         Ok(s) => s,
@@ -808,38 +1053,125 @@ async fn handle_public_request(
         ));
     }
 
-    // Serialize and write the HTTP request line + headers
-    let request_line = format!(
-        "{} {} HTTP/1.1\r\n",
-        parts.method,
-        parts.uri.path_and_query().map(|pq| pq.as_str()).unwrap_or("/")
-    );
-
-    if let Err(e) = stream.write_all(request_line.as_bytes()).await {
-        error!(%e, "failed to write request line");
-        return Ok(error_response(StatusCode::BAD_GATEWAY, "tunnel write error"));
-    }
-
-    // Write headers
-    for (name, value) in parts.headers.iter() {
-        let header_line = format!("{}: {}\r\n", name.as_str(), value.to_str().unwrap_or(""));
-        if let Err(e) = stream.write_all(header_line.as_bytes()).await {
-            error!(%e, "failed to write header");
-            return Ok(error_response(StatusCode::BAD_GATEWAY, "tunnel write error"));
-        }
-    }
-
-    // End of headers
-    if let Err(e) = stream.write_all(b"\r\n").await {
-        error!(%e, "failed to write header terminator");
-        return Ok(error_response(StatusCode::BAD_GATEWAY, "tunnel write error"));
+    if let Err(e) = stream.write_all(&serialized_head).await {
+        error!(%e, "failed to write request headers");
+        return Ok(error_response(
+            StatusCode::BAD_GATEWAY,
+            "tunnel write error",
+        ));
     }
 
     if !request_body.is_empty() {
         if let Err(e) = stream.write_all(&request_body).await {
             error!(%e, "failed to write request body");
-            return Ok(error_response(StatusCode::BAD_GATEWAY, "tunnel write error"));
+            return Ok(error_response(
+                StatusCode::BAD_GATEWAY,
+                "tunnel write error",
+            ));
         }
+    }
+
+    if is_ws {
+        let _ = stream.flush().await;
+        // Read response head from backend before tearing down or upgrading.
+        let mut head_buf = Vec::with_capacity(2048);
+        let mut chunk = [0u8; 2048];
+        let mut header_end = None;
+        while header_end.is_none() {
+            match futures_util::AsyncReadExt::read(&mut stream, &mut chunk).await {
+                Ok(0) => break,
+                Ok(read) => {
+                    if head_buf.len() + read > MAX_RESPONSE_HEAD_BYTES {
+                        return Ok(error_response(
+                            StatusCode::BAD_GATEWAY,
+                            "backend upgrade headers too large",
+                        ));
+                    }
+                    head_buf.extend_from_slice(&chunk[..read]);
+                    if let Some(pos) = head_buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        header_end = Some(pos + 4);
+                    }
+                }
+                Err(e) => {
+                    error!(%e, "failed to read upgrade response from tunnel");
+                    return Ok(error_response(StatusCode::BAD_GATEWAY, "tunnel read error"));
+                }
+            }
+        }
+
+        let Some(head_len) = header_end else {
+            return Ok(error_response(
+                StatusCode::BAD_GATEWAY,
+                "incomplete response from backend",
+            ));
+        };
+
+        let mut headers = [httparse::EMPTY_HEADER; MAX_RESPONSE_HEADERS];
+        let mut parsed = httparse::Response::new(&mut headers);
+        let Ok(httparse::Status::Complete(_)) = parsed.parse(&head_buf[..head_len]) else {
+            return Ok(error_response(
+                StatusCode::BAD_GATEWAY,
+                "malformed upgrade response from backend",
+            ));
+        };
+
+        if parsed.code == Some(101) {
+            let mut builder = Response::builder().status(StatusCode::SWITCHING_PROTOCOLS);
+            for hdr in parsed.headers.iter() {
+                let lower = hdr.name.to_ascii_lowercase();
+                if lower == "content-length" || lower == "transfer-encoding" {
+                    continue;
+                }
+                if let Ok(val) = std::str::from_utf8(hdr.value) {
+                    builder = builder.header(hdr.name, val.trim());
+                }
+            }
+            let tail = head_buf[head_len..].to_vec();
+            let upgrade = on_upgrade.expect("upgrade checked above");
+            tokio::spawn(async move {
+                match upgrade.await {
+                    Ok(upgraded) => {
+                        let mut client_io = hyper_util::rt::TokioIo::new(upgraded);
+                        if !tail.is_empty() {
+                            if let Err(e) = tokio::io::AsyncWriteExt::write_all(&mut client_io, &tail).await {
+                                tracing::debug!(%e, "websocket initial tail write failed");
+                                return;
+                            }
+                        }
+                        let mut tunnel_io = stream.compat();
+                        let _ = tokio::io::copy_bidirectional(&mut client_io, &mut tunnel_io).await;
+                    }
+                    Err(e) => tracing::debug!(%e, "websocket client upgrade failed"),
+                }
+            });
+            return Ok(builder.body(Full::new(Bytes::new())).unwrap_or_else(|_| {
+                error_response(StatusCode::BAD_GATEWAY, "upgrade build error")
+            }));
+        }
+
+        // Backend declined upgrade; close write side and read rest of HTTP error body.
+        let _ = stream.close().await;
+        let mut response_buf = head_buf;
+        let mut rest_chunk = [0u8; 8192];
+        loop {
+            match futures_util::AsyncReadExt::read(&mut stream, &mut rest_chunk).await {
+                Ok(0) => break,
+                Ok(read) => {
+                    if response_buf.len() + read > MAX_RESPONSE_BODY_BYTES {
+                        return Ok(error_response(
+                            StatusCode::BAD_GATEWAY,
+                            "backend response is too large",
+                        ));
+                    }
+                    response_buf.extend_from_slice(&rest_chunk[..read]);
+                }
+                Err(e) => {
+                    error!(%e, "failed to read response from tunnel");
+                    return Ok(error_response(StatusCode::BAD_GATEWAY, "tunnel read error"));
+                }
+            }
+        }
+        return Ok(parse_raw_http_response(&response_buf));
     }
 
     // Shut down the write side so the client knows we're done sending
@@ -866,17 +1198,12 @@ async fn handle_public_request(
             }
             Err(e) => {
                 error!(%e, "failed to read response from tunnel");
-                return Ok(error_response(
-                    StatusCode::BAD_GATEWAY,
-                    "tunnel read error",
-                ));
+                return Ok(error_response(StatusCode::BAD_GATEWAY, "tunnel read error"));
             }
         }
     }
 
     // Parse the HTTP response
-    // For simplicity in Phase 1, we return the raw bytes as the response body.
-    // A full implementation would parse HTTP/1.1 response headers.
     if response_buf.is_empty() {
         return Ok(error_response(
             StatusCode::BAD_GATEWAY,
@@ -884,7 +1211,6 @@ async fn handle_public_request(
         ));
     }
 
-    // Try to find the header/body boundary
     let response = parse_raw_http_response(&response_buf);
 
     Ok(response)
@@ -920,57 +1246,117 @@ fn extract_service_name(host: &str, domain: &str) -> Option<String> {
     }
 }
 
-/// Parse a raw HTTP/1.1 response from bytes.
+fn decode_chunked_body(raw: &[u8]) -> Option<Vec<u8>> {
+    let mut pos = 0;
+    let mut out = Vec::new();
+    while pos < raw.len() {
+        let rel_end = raw[pos..].windows(2).position(|w| w == b"\r\n")?;
+        let size_line = std::str::from_utf8(&raw[pos..pos + rel_end]).ok()?;
+        let size_hex = size_line.split(';').next()?.trim();
+        let size = usize::from_str_radix(size_hex, 16).ok()?;
+        pos += rel_end + 2;
+        if size == 0 {
+            return Some(out);
+        }
+        if out.len().checked_add(size)? > MAX_RESPONSE_BODY_BYTES || pos.checked_add(size + 2)? > raw.len() {
+            return None;
+        }
+        out.extend_from_slice(&raw[pos..pos + size]);
+        if &raw[pos + size..pos + size + 2] != b"\r\n" {
+            return None;
+        }
+        pos += size + 2;
+    }
+    None
+}
+
+/// Parse a raw HTTP/1.1 response from bytes using `httparse`.
 ///
-/// Returns a hyper `Response<Full<Bytes>>` by extracting the status line,
-/// headers, and body from the raw response.
+/// Validates status line, headers, and chunked/content-length framing cleanly.
 fn parse_raw_http_response(raw: &[u8]) -> Response<Full<Bytes>> {
-    // Find the header/body boundary (\r\n\r\n)
-    let header_end = raw
-        .windows(4)
-        .position(|w| w == b"\r\n\r\n")
-        .unwrap_or(raw.len());
-
-    let header_bytes = &raw[..header_end];
-    let body_start = std::cmp::min(header_end + 4, raw.len());
-    let body_bytes = &raw[body_start..];
-
-    let header_str = String::from_utf8_lossy(header_bytes);
-    let mut lines = header_str.lines();
-
-    // Parse status line: "HTTP/1.1 200 OK"
-    let status_code = if let Some(status_line) = lines.next() {
-        status_line
-            .split_whitespace()
-            .nth(1)
-            .and_then(|code| code.parse::<u16>().ok())
-            .unwrap_or(502)
-    } else {
-        502
+    let mut headers = [httparse::EMPTY_HEADER; MAX_RESPONSE_HEADERS];
+    let mut resp = httparse::Response::new(&mut headers);
+    let header_len = match resp.parse(raw) {
+        Ok(httparse::Status::Complete(len)) => len,
+        Ok(httparse::Status::Partial) | Err(_) => {
+            return error_response(StatusCode::BAD_GATEWAY, "malformed HTTP response from backend");
+        }
     };
 
-    let mut builder = Response::builder().status(StatusCode::from_u16(status_code).unwrap_or(StatusCode::BAD_GATEWAY));
+    let Some(code) = resp.code.and_then(|c| StatusCode::from_u16(c).ok()) else {
+        return error_response(StatusCode::BAD_GATEWAY, "invalid HTTP status code from backend");
+    };
 
-    // Parse headers
-    for line in lines {
-        if let Some((name, value)) = line.split_once(": ") {
-            // Skip hop-by-hop headers
-            let lower = name.to_lowercase();
-            if lower == "transfer-encoding" || lower == "connection" {
-                continue;
+    let mut connection_tokens = HashSet::new();
+    let mut is_chunked = false;
+    let mut expected_length: Option<usize> = None;
+
+    for hdr in resp.headers.iter() {
+        let lower = hdr.name.to_ascii_lowercase();
+        if lower == "connection" {
+            if let Ok(val) = std::str::from_utf8(hdr.value) {
+                for tok in val.split(',') {
+                    let norm = tok.trim().to_ascii_lowercase();
+                    if !norm.is_empty() {
+                        connection_tokens.insert(norm);
+                    }
+                }
             }
-            builder = builder.header(name, value);
+        } else if lower == "transfer-encoding" {
+            if let Ok(val) = std::str::from_utf8(hdr.value) {
+                if val
+                    .split(',')
+                    .any(|t| t.trim().eq_ignore_ascii_case("chunked"))
+                {
+                    is_chunked = true;
+                }
+            }
+        } else if lower == "content-length" {
+            if let Ok(val) = std::str::from_utf8(hdr.value) {
+                if let Ok(len) = val.trim().parse::<usize>() {
+                    expected_length = Some(len);
+                }
+            }
+        }
+    }
+
+    let raw_body = &raw[header_len..];
+    let body_vec = if is_chunked {
+        match decode_chunked_body(raw_body) {
+            Some(decoded) => decoded,
+            None => {
+                return error_response(
+                    StatusCode::BAD_GATEWAY,
+                    "malformed chunked response from backend",
+                );
+            }
+        }
+    } else if let Some(len) = expected_length {
+        if raw_body.len() < len {
+            return error_response(
+                StatusCode::BAD_GATEWAY,
+                "truncated HTTP response from backend",
+            );
+        }
+        raw_body[..len].to_vec()
+    } else {
+        raw_body.to_vec()
+    };
+
+    let mut builder = Response::builder().status(code);
+    for hdr in resp.headers.iter() {
+        let lower = hdr.name.to_ascii_lowercase();
+        if is_hop_by_hop_header(&lower, &connection_tokens) || lower == "content-length" {
+            continue;
+        }
+        if let Ok(val) = hyper::header::HeaderValue::from_bytes(hdr.value) {
+            builder = builder.header(hdr.name, val);
         }
     }
 
     builder
-        .body(Full::new(Bytes::from(body_bytes.to_vec())))
-        .unwrap_or_else(|_| {
-            Response::builder()
-                .status(StatusCode::BAD_GATEWAY)
-                .body(Full::new(Bytes::from("internal proxy error")))
-                .unwrap()
-        })
+        .body(Full::new(Bytes::from(body_vec)))
+        .unwrap_or_else(|_| error_response(StatusCode::BAD_GATEWAY, "internal proxy error"))
 }
 
 /// Build a JSON error response.
@@ -1019,7 +1405,10 @@ mod tests {
     fn a_host_outside_the_domain_is_refused() {
         // The raw host used to become the service name, so "Host: console"
         // reached the console service without the domain at all.
-        assert_eq!(extract_service_name("other.example.com", "furlpay.com"), None);
+        assert_eq!(
+            extract_service_name("other.example.com", "furlpay.com"),
+            None
+        );
         assert_eq!(extract_service_name("console", "furlpay.com"), None);
         assert_eq!(
             extract_service_name("console.evil.example.com", "furlpay.com"),
@@ -1046,7 +1435,11 @@ mod tests {
         let resp = parse_raw_http_response(raw);
         assert_eq!(resp.status(), StatusCode::OK);
         assert_eq!(
-            resp.headers().get("Content-Type").unwrap().to_str().unwrap(),
+            resp.headers()
+                .get("Content-Type")
+                .unwrap()
+                .to_str()
+                .unwrap(),
             "text/plain"
         );
     }
@@ -1123,5 +1516,75 @@ mod tests {
             },
         ];
         assert!(validate_services(&duplicate).is_err());
+    }
+
+    #[test]
+    fn client_ip_ignores_spoofed_headers_unless_peer_is_trusted_proxy() {
+        let mut headers = hyper::HeaderMap::new();
+        headers.insert("x-forwarded-for", "1.2.3.4".parse().unwrap());
+        headers.insert("x-mobilecloud-client-ip", "5.6.7.8".parse().unwrap());
+        let untrusted_peer: SocketAddr = "198.51.100.42:54321".parse().unwrap();
+        let trusted_peer: SocketAddr = "127.0.0.1:44321".parse().unwrap();
+        let trusted: HashSet<IpAddr> = ["127.0.0.1".parse().unwrap()].into_iter().collect();
+
+        assert_eq!(
+            resolve_verified_client_ip(&headers, untrusted_peer, &trusted),
+            IpAddr::from([198, 51, 100, 42])
+        );
+        assert_eq!(
+            resolve_verified_client_ip(&headers, trusted_peer, &trusted),
+            IpAddr::from([1, 2, 3, 4])
+        );
+    }
+
+    #[test]
+    fn outbound_request_strips_hop_by_hop_and_spoofed_forwarding_headers() {
+        let req = Request::builder()
+            .method("POST")
+            .uri("/api/items?a=1")
+            .header("host", "api.example.com")
+            .header("connection", "keep-alive, x-custom-hop")
+            .header("x-custom-hop", "secret-hop")
+            .header("transfer-encoding", "chunked")
+            .header("x-forwarded-for", "9.9.9.9")
+            .header("x-mobilecloud-client-ip", "8.8.8.8")
+            .body(())
+            .unwrap();
+        let (parts, ()) = req.into_parts();
+        let peer: SocketAddr = "203.0.113.10:12345".parse().unwrap();
+        let trusted = HashSet::new();
+        let raw = serialize_outbound_request(
+            &parts,
+            peer,
+            &trusted,
+            peer.ip(),
+            "api.example.com",
+            5,
+            false,
+        )
+        .unwrap();
+        let text = String::from_utf8(raw).unwrap();
+        assert!(text.contains("Content-Length: 5\r\n"));
+        assert!(text.contains("Connection: close\r\n"));
+        assert!(text.contains("X-Forwarded-For: 203.0.113.10\r\n"));
+        assert!(text.contains("X-Real-Ip: 203.0.113.10\r\n"));
+        assert!(!text.contains("9.9.9.9"));
+        assert!(!text.contains("8.8.8.8"));
+        assert!(!text.contains("x-custom-hop"));
+        assert!(!text.to_ascii_lowercase().contains("transfer-encoding"));
+    }
+
+    #[test]
+    fn parse_raw_response_decodes_chunked_and_rejects_malformed() {
+        let chunked = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Type: text/plain\r\n\r\n5\r\nHello\r\n6\r\n World\r\n0\r\n\r\n";
+        let resp = parse_raw_http_response(chunked);
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert!(!resp.headers().contains_key("transfer-encoding"));
+
+        let truncated = b"HTTP/1.1 200 OK\r\nContent-Length: 50\r\n\r\nhi";
+        assert_eq!(parse_raw_http_response(truncated).status(), StatusCode::BAD_GATEWAY);
+
+        let broken = b"NOT-HTTP\r\n\r\n";
+        assert_eq!(parse_raw_http_response(broken).status(), StatusCode::BAD_GATEWAY);
     }
 }

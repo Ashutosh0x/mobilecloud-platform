@@ -48,8 +48,14 @@ pub fn router() -> axum::Router<Arc<AppState>> {
 /// listing must never be reachable without the operator credential.
 pub fn transfer_router() -> axum::Router<Arc<AppState>> {
     axum::Router::new()
-        .route("/api/v1/terminal/files", axum::routing::get(files::list_files))
-        .route("/api/v1/terminal/upload", axum::routing::post(files::upload_file))
+        .route(
+            "/api/v1/terminal/files",
+            axum::routing::get(files::list_files),
+        )
+        .route(
+            "/api/v1/terminal/upload",
+            axum::routing::post(files::upload_file),
+        )
         .route(
             "/api/v1/terminal/download",
             axum::routing::get(files::download_file),
@@ -68,7 +74,9 @@ pub fn transfer_router() -> axum::Router<Arc<AppState>> {
         )
         // The engine's global body limit is tuned for API payloads; a file
         // transfer is allowed to be as large as the transfer contract says.
-        .layer(axum::extract::DefaultBodyLimit::max(files::MAX_TRANSFER_BYTES))
+        .layer(axum::extract::DefaultBodyLimit::max(
+            files::MAX_TRANSFER_BYTES,
+        ))
 }
 
 /// Issue a single-use browser connection ticket. This route lives behind the
@@ -77,7 +85,11 @@ pub fn transfer_router() -> axum::Router<Arc<AppState>> {
 /// that is valid for one handshake and 30 seconds.
 pub async fn issue_ticket(State(state): State<Arc<AppState>>) -> Response {
     if state.terminal_token.is_empty() {
-        return (StatusCode::SERVICE_UNAVAILABLE, "local terminal is disabled").into_response();
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "local terminal is disabled",
+        )
+            .into_response();
     }
     match state.terminal_tickets.issue() {
         Some((ticket, expires_in)) => (
@@ -96,7 +108,6 @@ pub async fn issue_ticket(State(state): State<Arc<AppState>>) -> Response {
             .into_response(),
     }
 }
-
 
 /// Launch the headless SSH daemon (mode 3) on port 2222. Failure is logged,
 /// never fatal — the phone serves without SSH on restricted hosts.

@@ -16,10 +16,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.HealthAndSafety
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -55,6 +59,7 @@ import kotlinx.coroutines.CancellationException
 enum class FurlPayTab(val label: String, val icon: ImageVector) {
     WALLET("Wallet", Icons.Default.AccountBalanceWallet),
     NODE("Edge Node", Icons.Default.Dns),
+    STATUS("Status", Icons.Default.Info),
     SYNC("Sync Queue", Icons.Default.Sync),
     DIAGNOSTICS("Recovery", Icons.Default.HealthAndSafety)
 }
@@ -72,7 +77,19 @@ data class MobileCloudUiState(
     val pendingSyncCount: Int = 0,
     val lastAckSeq: Long = 0L,
     val activities: List<CachedActivityEntity> = emptyList(),
-    val outbox: List<OutboxMutationEntity> = emptyList()
+    val outbox: List<OutboxMutationEntity> = emptyList(),
+    // --- Device status -----------------------------------------------------
+    val nodeId: String = "",
+    val isDeviceRegistered: Boolean = false,
+    val cloudConnectionStatus: CloudConnectionStatus = CloudConnectionStatus.DISCONNECTED,
+    val backgroundOperationStatus: BackgroundOperationStatus = BackgroundOperationStatus.STOPPED,
+    val lastHeartbeatLabel: String = "Never",
+    val lastReconnectLabel: String = "Never",
+    val batteryLabel: String = "Unknown",
+    val networkStatus: NetworkStatus = NetworkStatus.OFFLINE,
+    val activeJobsLabel: String = "None",
+    val deviceRegistrationLabel: String = "Not registered",
+    val recoveryEvents: List<RecoveryEventRow> = emptyList()
 )
 
 @Composable
@@ -82,7 +99,13 @@ fun FurlPayRootScreen(
     onTriggerManualSync: () -> Unit,
     onQueuePaymentIntent: (amountCents: Long, recipient: String) -> Unit,
     onOpenBatterySettings: () -> Unit,
-    onOpenOemAutoStart: () -> Unit
+    onOpenOemAutoStart: () -> Unit,
+    onStartNode: () -> Unit = {},
+    onPauseNode: () -> Unit = {},
+    onStopNode: () -> Unit = {},
+    onRegisterDevice: () -> Unit = {},
+    onRemoveDevice: () -> Unit = {},
+    onLogout: () -> Unit = {}
 ) {
     var currentTab by remember { mutableStateOf(FurlPayTab.WALLET) }
 
@@ -122,6 +145,15 @@ fun FurlPayRootScreen(
                 when (currentTab) {
                     FurlPayTab.WALLET -> WalletAndPayScreen(uiState, onQueuePaymentIntent)
                     FurlPayTab.NODE -> EdgeNodeDashboardScreen(uiState, onToggleEdgeNode)
+                    FurlPayTab.STATUS -> DeviceStatusScreen(
+                        uiState = uiState,
+                        onStartNode = onStartNode,
+                        onPauseNode = onPauseNode,
+                        onStopNode = onStopNode,
+                        onRegisterDevice = onRegisterDevice,
+                        onRemoveDevice = onRemoveDevice,
+                        onLogout = onLogout
+                    )
                     FurlPayTab.SYNC -> SyncQueueScreen(uiState, onTriggerManualSync)
                     FurlPayTab.DIAGNOSTICS -> RecoveryDiagnosticsScreen(
                         uiState = uiState,
@@ -267,6 +299,143 @@ fun EdgeNodeDashboardScreen(
     }
 }
 
+/**
+ * **Device Status** screen.
+ *
+ * Shows whether the edge node is actually doing its job: registration, cloud
+ * link, background operation, heartbeat, battery, network, active jobs, the
+ * rolling service recovery log and the last reconnect.
+ *
+ * The Start / Pause / Stop controls live here *and* on the persistent
+ * notification - the owner must always be able to stop the node, no matter
+ * where the app happens to be.
+ */
+@Composable
+fun DeviceStatusScreen(
+    uiState: MobileCloudUiState,
+    onStartNode: () -> Unit,
+    onPauseNode: () -> Unit,
+    onStopNode: () -> Unit,
+    onRegisterDevice: () -> Unit = {},
+    onRemoveDevice: () -> Unit = {},
+    onLogout: () -> Unit = {}
+) {
+    LazyColumn(
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text("Device Status", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        text = uiState.deviceRegistrationLabel,
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    StatusLine("Cloud connection", uiState.cloudConnectionStatus.label)
+                    StatusLine("Background operation", uiState.backgroundOperationStatus.label)
+                    StatusLine("Last heartbeat", uiState.lastHeartbeatLabel)
+                    StatusLine("Last reconnect", uiState.lastReconnectLabel)
+                    StatusLine("Battery", uiState.batteryLabel)
+                    StatusLine("Network", uiState.networkStatus.label)
+                    StatusLine("Active jobs", uiState.activeJobsLabel)
+                    StatusLine("Sync cursor", "#${uiState.lastAckSeq}")
+                }
+            }
+        }
+
+        item {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text("Owner Controls", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        text = "Start resumes the node, Pause stops it for now and " +
+                            "Stop disables it until you press Start again.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = onStartNode) {
+                            Icon(Icons.Default.PlayArrow, contentDescription = null)
+                            Text("Start")
+                        }
+                        FilledTonalButton(onClick = onPauseNode) { Text("Pause") }
+                        OutlinedButton(
+                            onClick = onStopNode,
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                contentColor = MaterialTheme.colorScheme.error
+                            )
+                        ) {
+                            Icon(Icons.Default.Stop, contentDescription = null)
+                            Text("Stop")
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text("Device Identity & Session", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        text = "Registration enrols the hardware key with the control plane. " +
+                            "Signing out destroys every local token; the hardware key stays on the device.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilledTonalButton(onClick = onRegisterDevice) { Text("Register") }
+                        OutlinedButton(onClick = onRemoveDevice) { Text("Remove") }
+                        OutlinedButton(onClick = onLogout) { Text("Sign out") }
+                    }
+                }
+            }
+        }
+
+        item {
+            Text("Service Recovery Events", style = MaterialTheme.typography.titleSmall)
+        }
+
+        if (uiState.recoveryEvents.isEmpty()) {
+            item {
+                Text(
+                    text = "No recovery events recorded yet.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+        }
+
+        items(uiState.recoveryEvents, key = { it.id }) { event ->
+            ListItem(
+                headlineContent = { Text(event.kind) },
+                supportingContent = { Text(event.detail) },
+                trailingContent = { Text(event.ageLabel) }
+            )
+            HorizontalDivider()
+        }
+    }
+}
+
+/** One "label: value" row of the status card. */
+@Composable
+private fun StatusLine(label: String, value: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(label, style = MaterialTheme.typography.bodySmall)
+        Text(value, style = MaterialTheme.typography.bodyMedium)
+    }
+}
+
 @Composable
 fun SyncQueueScreen(uiState: MobileCloudUiState, onTriggerManualSync: () -> Unit) {
     LazyColumn(
@@ -334,10 +503,23 @@ fun RecoveryDiagnosticsScreen(
                 ),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text(
-                    "App was previously Force Stopped. Background schedules have been re-armed.",
-                    modifier = Modifier.padding(16.dp)
-                )
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        "App was previously Force Stopped. Background schedules have been re-armed.",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Text(
+                        // Documented OS behaviour - the app never tries to
+                        // defeat a user force stop.
+                        text = "After a force stop Android keeps the app frozen: no alarms, " +
+                            "no jobs and no service run until you launch the app again. " +
+                            "The node therefore stays down until you press Start.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
             }
         }
 

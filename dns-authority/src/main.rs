@@ -30,17 +30,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // operator who binds it to a public address gets the refusal below
     // rather than an unauthenticated API on the internet.
     if config.api_token.is_none() {
-        if !config.api.ip().is_loopback() {
+        let allow_unauth_loopback = std::env::var("MC_DNS_ALLOW_UNAUTHENTICATED_LOOPBACK")
+            .ok()
+            .is_some_and(|v| matches!(v.trim(), "1" | "true" | "TRUE" | "yes"));
+        if !config.api.ip().is_loopback() || !allow_unauth_loopback {
             return Err(format!(
-                "refusing to serve the DNS management API on {} without MC_DNS_API_TOKEN: \
-                 that API can create and delete zones and records",
+                "refusing to serve the DNS management API on {} without MC_DNS_API_TOKEN \
+                 (set MC_DNS_ALLOW_UNAUTHENTICATED_LOOPBACK=1 for local dev only)",
                 config.api
             )
             .into());
         }
         tracing::warn!(
             addr = %config.api,
-            "the DNS management API has no bearer token; it is reachable without a credential"
+            "the DNS management API has no bearer token under MC_DNS_ALLOW_UNAUTHENTICATED_LOOPBACK=1"
         );
     }
 
@@ -62,8 +65,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let geo = Arc::new(GeoRouter::from_regions(regions, &config.default_region)?);
     let metrics = Arc::new(Metrics::new());
 
-    let resolver =
-        Arc::new(AuthoritativeResolver::new(store.clone(), geo.clone(), metrics.clone()));
+    let resolver = Arc::new(AuthoritativeResolver::new(
+        store.clone(),
+        geo.clone(),
+        metrics.clone(),
+    ));
 
     let state = Arc::new(AppState {
         store: store.clone(),

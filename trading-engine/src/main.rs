@@ -6,7 +6,9 @@
 
 use por_kernel::U256;
 use trading_engine::edge_runtime_daemon::AndroidThermalSupervisor;
-use trading_engine::soroban_circuit_breaker::{ReserveVerificationEvent, SorobanCircuitBreaker, U256Serde};
+use trading_engine::soroban_circuit_breaker::{
+    ReserveVerificationEvent, SorobanCircuitBreaker, U256Serde,
+};
 use trading_engine::stellar_execution::{network_from_env, ExecutionNetwork};
 use trading_engine::stellar_horizon::HorizonClient;
 use trading_engine::stellar_reconciler::Reconciler;
@@ -26,16 +28,26 @@ async fn main() -> anyhow::Result<()> {
 
     let network = network_from_env(
         std::env::var("MOBILECLOUD_STELLAR_NETWORK").ok().as_deref(),
-        std::env::var("MOBILECLOUD_STELLAR_AUTHORIZE").ok().as_deref(),
+        std::env::var("MOBILECLOUD_STELLAR_AUTHORIZE")
+            .ok()
+            .as_deref(),
     );
     match &network {
-        Ok(mode) => tracing::info!("Stellar execution mode is {mode:?}. Startup does not submit a transaction."),
-        Err(error) => tracing::error!("Stellar execution refused: {error}. No transaction will be submitted."),
+        Ok(mode) => tracing::info!(
+            "Stellar execution mode is {mode:?}. Startup does not submit a transaction."
+        ),
+        Err(error) => {
+            tracing::error!("Stellar execution refused: {error}. No transaction will be submitted.")
+        }
     }
     if matches!(network, Ok(ExecutionNetwork::Testnet)) {
         match HorizonClient::testnet_from_env() {
-            Ok(_) => tracing::info!("Stellar testnet Horizon is configured. Startup does not submit."),
-            Err(error) => tracing::error!("Stellar Horizon refused: {error}. No transaction will be submitted."),
+            Ok(_) => {
+                tracing::info!("Stellar testnet Horizon is configured. Startup does not submit.")
+            }
+            Err(error) => tracing::error!(
+                "Stellar Horizon refused: {error}. No transaction will be submitted."
+            ),
         }
     }
 
@@ -46,19 +58,42 @@ async fn main() -> anyhow::Result<()> {
     });
 
     // 2. Soroban circuit breaker on the institutional reserve feed.
-    let breaker = SorobanCircuitBreaker::new("CA7N3K2EXAMPLE");
-    let tick = ReserveVerificationEvent {
-        asset_symbol: "ANT".into(),
-        issuer_id: "backpack-securities".into(),
-        total_token_supply: U256Serde(U256::from_u128(1_000_000_000_000_000_000_000_000)),
-        verified_dtc_reserves: U256Serde(U256::from_u128(1_000_000_000_000_000_000_000_000)),
-        coverage_ratio_bps: 10_000,
-        timestamp_utc: std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0),
-    };
-    tracing::info!("{}", breaker.process_oracle_tick(&tick));
+    if let Ok(contract) = std::env::var("MOBILECLOUD_SOROBAN_CONTRACT") {
+        let contract = contract.trim();
+        if !contract.is_empty() {
+            let breaker = SorobanCircuitBreaker::new(contract);
+            if let Ok(feed_url) = std::env::var("MOBILECLOUD_RESERVE_FEED_URL") {
+                if feed_url.starts_with("https://") {
+                    match ureq::get(feed_url.trim())
+                        .timeout(std::time::Duration::from_secs(5))
+                        .call()
+                        .and_then(|resp| resp.into_json::<ReserveVerificationEvent>().map_err(|e| ureq::Error::from(e)))
+                    {
+                        Ok(tick) => tracing::info!("{}", breaker.process_oracle_tick(&tick)),
+                        Err(err) => tracing::warn!(%err, "failed to fetch live reserve verification tick"),
+                    }
+                } else {
+                    tracing::warn!("ignoring non-HTTPS MOBILECLOUD_RESERVE_FEED_URL");
+                }
+            }
+        }
+    } else if std::env::var("MOBILECLOUD_TRADING_DEMO").ok().as_deref() == Some("1") {
+        let breaker = SorobanCircuitBreaker::new("CA7N3K2EXAMPLE");
+        let tick = ReserveVerificationEvent {
+            asset_symbol: "ANT".into(),
+            issuer_id: "backpack-securities".into(),
+            total_token_supply: U256Serde(U256::from_u128(1_000_000_000_000_000_000_000_000)),
+            verified_dtc_reserves: U256Serde(U256::from_u128(1_000_000_000_000_000_000_000_000)),
+            coverage_ratio_bps: 10_000,
+            timestamp_utc: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0),
+        };
+        tracing::info!("{}", breaker.process_oracle_tick(&tick));
+    } else {
+        tracing::info!("Soroban reserve circuit breaker idle (set MOBILECLOUD_SOROBAN_CONTRACT to enable)");
+    }
 
     // 3. Arbitration evaluation loop skeleton (paper mode): quotes arrive
     //    from the Geyser/CLOB ingest pipelines; every candidate passes the

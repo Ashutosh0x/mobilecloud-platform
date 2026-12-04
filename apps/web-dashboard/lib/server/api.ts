@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { existsSync, mkdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { isIP } from "node:net";
-import { join } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { CSRF_COOKIE, CSRF_HEADER } from "../csrf.ts";
 import type { DnsSignal, Domain, DomainLastError, DomainPropagation, HealthSignal, RangeKey, SslSignal, User, VerificationMethod } from "../types.ts";
@@ -12,7 +12,7 @@ import { dataRoot, hashPassword, isRetiredPassword, newId, openDb, passwordProbl
 import { RequestError } from "./errors.ts";
 import { throttle } from "./throttle.ts";
 import { emailTransport, smtpConfigured } from "./email.ts";
-import { passwordResetEmail, verificationEmail } from "./email-templates.ts";
+import { passwordResetEmail, teamInviteEmail, verificationEmail } from "./email-templates.ts";
 import { OTP_PURPOSE, OTP_RESEND_COOLDOWN_MS, OTP_TTL_MS, OtpError, issueOtp, verifyOtp, type OtpPurpose } from "./otp.ts";
 import { ecosystemRoute } from "./ecosystem.ts";
 import { dnshubRoute, HubError as DnsHubError } from "./dnshub.ts";
@@ -67,7 +67,7 @@ import { createSession, listAccountSessions, type ClientType } from "./sessions.
 import { EVENT_TYPES, changesSince, latestSeq, publish, snapshot, tx } from "./events.ts";
 import { collectUsage, quotaBreach, quotaMessage, record as recordUsage } from "./metering.ts";
 import { FunctionError, RUNTIME_DISABLED, validateSource } from "./runtime.ts";
-import { executeFunction, runtimeEnabled } from "./isolate.ts";
+import { executeFunctionAsync, runtimeEnabled } from "./isolate.ts";
 import { deliverableHost, listDeliveries } from "./webhook.ts";
 import { parseSteps, runWorkflow } from "./workflows.ts";
 import {
@@ -472,12 +472,14 @@ function safeSlug(input: string, label: string) {
   return name;
 }
 
-const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+$/;
+const EMAIL_PATTERN = /^[^\s@<>,;"\\]+@[^\s@<>,;"\\]+$/;
 
 /** Validates a submitted address; every auth endpoint shares this exact rule. */
 function requireEmail(value: unknown): string {
   const email = str(value).toLowerCase();
-  if (email.length > 254 || !EMAIL_PATTERN.test(email)) throw new RequestError(400, "Enter a valid email address");
+  if (email.length > 254 || /[\x00-\x1f\x7f]/.test(email) || !EMAIL_PATTERN.test(email)) {
+    throw new RequestError(400, "Enter a valid email address");
+  }
   return email;
 }
 
@@ -1010,8 +1012,8 @@ async function route(req: Request, parts: string[], requestId: string): Promise<
       throw new RequestError(409, "An account with this email already exists. Sign in instead, or reset your password.");
     }
     // The first account on an instance is its owner, matching the bootstrap
-    // convention; everyone after that joins on the community plan.
-    const role = db.prepare("SELECT 1 FROM users LIMIT 1").get() ? "community" : "owner";
+    // convention; subsequent self-registered accounts join as standard members.
+    const role = db.prepare("SELECT 1 FROM users LIMIT 1").get() ? "member" : "owner";
     const userId = newId();
     db.prepare(
       "INSERT INTO users (id, email, name, password_hash, role, plan, active, email_verified, created_at) VALUES (?, ?, ?, ?, ?, 'community', 1, 0, ?)",
@@ -1419,13 +1421,14 @@ async function route(req: Request, parts: string[], requestId: string): Promise<
       displayName = session.user.name;
     } else {
       // A passkey never bootstraps an account. Without a session the caller
-      // proves the account with its password, once.
+      // proves the account with its password, once, subject to the same email
+      // verification, risk, and lockout gates as POST /auth/login.
       const emailInput = str(input.email).toLowerCase();
       const password = str(input.password);
       if (!emailInput || !password) throw new RequestError(401, "Sign in, or prove the account with its password, to add a passkey.");
-      throttle("passkey-register", emailInput, 6);
-      const row = db.prepare("SELECT id, email, name, password_hash, active, locked_until FROM users WHERE email = ?").get(emailInput) as
-        { id: string; email: string; name: string; password_hash: string; active: number; locked_until: number | null } | undefined;
+      throttle("passkey-register", emailInput, 6, requestIp(req));
+      const row = db.prepare("SELECT id, email, name, password_hash, active, email_verified, locked_until FROM users WHERE email = ?").get(emailInput) as
+        { id: string; email: string; name: string; password_hash: string; active: number; email_verified: number; locked_until: number | null } | undefined;
       const stored = row?.password_hash.includes(":") ? row.password_hash : `${"0".repeat(32)}:${"0".repeat(64)}`;
       if (!row || !verifyPassword(password, stored) || isRetiredPassword(password) || row.active !== 1) {
         logAuthEvent(db, {
@@ -1438,14 +1441,28 @@ async function route(req: Request, parts: string[], requestId: string): Promise<
           outcome: "failure",
           failureReason: "invalid_credentials",
         });
+        if (row) lockIfRepeatedFailures(db, row.id);
         throw new RequestError(401, "Email or password is wrong");
       }
       // Passkey registration must not become a second, weaker login path.
-      // A password-only bootstrap is refused when the account is locked or has
-      // a second factor; the caller must complete the normal login first and
-      // add the passkey from the authenticated settings screen.
+      // A password-only bootstrap is refused when the account is locked, unverified,
+      // flagged by risk scoring, or has a second factor.
       if (row.locked_until && row.locked_until > Date.now()) {
         throw new RequestError(429, "Too many failed attempts. Sign in again later, or use an existing passkey.");
+      }
+      if (row.email_verified !== 1) {
+        throw new RequestError(403, "Your email address is not verified yet. Verify your email before adding a passkey.", "email_unverified");
+      }
+      const risk = assessLoginRisk(db, {
+        userId: row.id,
+        ipAddress: requestIp(req),
+        userAgent: req.headers.get("user-agent")?.slice(0, 180) ?? null,
+        geo: geoFor(requestIp(req)),
+        credentialType: "password",
+        timezone: userTimezone(db, row.id),
+      });
+      if (risk.action === "block" || risk.action === "require_additional_factor") {
+        throw new RequestError(403, "Additional verification is required before registering a passkey from this device or network.");
       }
       if (totpRequired(db, row.id)) {
         throw new RequestError(403, "This account uses two-factor authentication. Sign in with your authenticator, then add a passkey from Settings.");
@@ -1460,7 +1477,7 @@ async function route(req: Request, parts: string[], requestId: string): Promise<
 
   if (method === "POST" && parts[0] === "auth" && parts[1] === "passkey" && parts[2] === "register" && parts[3] === "finish") {
     const input = await body(req, 256 * 1024);
-    throttle("passkey-register-finish");
+    throttle("passkey-register-finish", undefined, undefined, requestIp(req));
     let registered;
     try {
       registered = finishRegistration(db, passkeyConfig(req), { challengeId: str(input.challengeId), credential: input.credential });
@@ -1618,18 +1635,21 @@ async function route(req: Request, parts: string[], requestId: string): Promise<
 
   if (method === "POST" && parts[0] === "auth" && parts[1] === "qr-login" && parts[2] && parts[3] === "scan") {
     const input = await body(req, 8 * 1024);
+    throttle("qr-login-scan", parts[2].slice(0, 64), 30, requestIp(req));
+    const authSession = authenticate(req, db);
+    if (authSession) requireCsrf(req, authSession);
     try {
       scanQrLogin(db, parts[2], { deviceName: str(input.deviceName) || null, devicePlatform: str(input.devicePlatform) || null });
     } catch (error) {
       if (error instanceof QrLoginError) throw new RequestError(error.status, error.message);
       throw error;
     }
-    return { response: json({ ok: true }), status: 200, owner: null };
+    return { response: json({ ok: true }), status: 200, owner: authSession?.user.id ?? null };
   }
 
   if (method === "POST" && parts[0] === "auth" && parts[1] === "qr-login" && parts[2] && parts[3] === "approve") {
     const input = await body(req, 256 * 1024);
-    throttle("qr-login-approve");
+    throttle("qr-login-approve", parts[2].slice(0, 64), 20, requestIp(req));
     const challenge = str(input.challenge);
     const verificationCode = str(input.verification_code) || str(input.verificationCode);
     let userId: string;
@@ -1675,13 +1695,28 @@ async function route(req: Request, parts: string[], requestId: string): Promise<
   }
 
   if (method === "POST" && parts[0] === "auth" && parts[1] === "qr-login" && parts[2] && parts[3] === "deny") {
+    const input = await body(req, 8 * 1024);
+    throttle("qr-login-deny", parts[2].slice(0, 64), 30, requestIp(req));
+    const authSession = authenticate(req, db);
+    const challenge = str(input.challenge);
+    if (authSession) {
+      requireCsrf(req, authSession);
+    } else if (!challenge) {
+      throw new RequestError(401, "Sign in or present the QR challenge to deny this request.");
+    } else {
+      const challengeRow = db.prepare("SELECT challenge_hash FROM qr_login_challenges WHERE id = ? OR challenge_hash = ?")
+        .get(parts[2], tokenHash(parts[2])) as { challenge_hash: string } | undefined;
+      if (!challengeRow || tokenHash(challenge) !== challengeRow.challenge_hash) {
+        throw new RequestError(403, "That challenge does not match this login request.");
+      }
+    }
     try {
       denyQrLogin(db, parts[2]);
     } catch (error) {
       if (error instanceof QrLoginError) throw new RequestError(error.status, error.message);
       throw error;
     }
-    return { response: json({ ok: true }), status: 200, owner: null };
+    return { response: json({ ok: true }), status: 200, owner: authSession?.user.id ?? null };
   }
 
   if (method === "GET" && parts[0] === "auth" && parts[1] === "qr-login" && parts[2] && !parts[3]) {
@@ -1926,13 +1961,14 @@ async function route(req: Request, parts: string[], requestId: string): Promise<
 
   if (method === "POST" && parts[0] === "auth" && parts[1] === "step-up" && parts[2] === "begin") {
     const input = await body(req, 8 * 1024);
+    throttle("step-up-begin", undefined, 30, requestIp(req));
     const session = authenticate(req, db);
     let userId: string;
     let clientId: string;
     if (session) {
       requireCsrf(req, session);
       userId = session.user.id;
-      clientId = str(input.client_id) || "mobilecloud-console";
+      clientId = "mobilecloud-console";
     } else {
       const basic = clientCredentials(req);
       if (!basic) throw new RequestError(401, "Client authentication is required.");
@@ -1972,9 +2008,14 @@ async function route(req: Request, parts: string[], requestId: string): Promise<
 
   if (method === "POST" && parts[0] === "auth" && parts[1] === "step-up" && parts[2] === "verify") {
     const input = await body(req, 256 * 1024);
+    throttle("step-up-verify", undefined, 30, requestIp(req));
     const session = authenticate(req, db);
+    let expectedUserId: string | undefined;
+    let expectedClientId: string | undefined;
     if (session) {
       requireCsrf(req, session);
+      expectedUserId = session.user.id;
+      expectedClientId = "mobilecloud-console";
     } else {
       const basic = clientCredentials(req);
       if (!basic) throw new RequestError(401, "Client authentication is required.");
@@ -1986,12 +2027,16 @@ async function route(req: Request, parts: string[], requestId: string): Promise<
         throw error;
       }
       if (client.public) throw new RequestError(403, "A public client cannot verify a step-up.");
+      expectedClientId = client.id;
+      if (str(input.user_id)) expectedUserId = str(input.user_id);
     }
     try {
       const result = verifyStepUp(db, passkeyConfig(req), {
         challengeId: str(input.challenge_id) || str(input.challengeId),
         credential: input.credential,
         payload: input.payload,
+        expectedUserId,
+        expectedClientId,
       });
       logAuthEvent(db, {
         userId: result.userId,
@@ -2360,6 +2405,7 @@ async function route(req: Request, parts: string[], requestId: string): Promise<
     // RP-initiated logout is a POST in this deployment. The console's local
     // logout is POST /api/auth/logout; neither path deletes a session on GET.
     const auth = authenticate(req, db);
+    requireCsrf(req, auth);
     const hint = str(input.id_token_hint);
     const claims = hint ? decodeJwtPayload(hint) : null;
     const clientId = str(input.client_id) || (typeof claims?.aud === "string" ? claims.aud : "");
@@ -2613,10 +2659,10 @@ async function route(req: Request, parts: string[], requestId: string): Promise<
 
   const auth = authenticate(req, db);
   if (!auth) throw new RequestError(401, "Sign in required");
+  requireCsrf(req, auth);
   const user = auth.user;
   const owner = user.id;
   const operatorMetrics = user.role === "owner" && auth.via === "cookie" && auth.deviceId === null;
-  requireCsrf(req, auth);
   if (key === "GET trading/executions") {
     return { response: json(readStellarExecutions()), status: 200, owner };
   }
@@ -3369,17 +3415,86 @@ async function route(req: Request, parts: string[], requestId: string): Promise<
 
   if (key === "POST databases") {
     const name = safeSlug(str((await body(req)).name), "Database name");
+    const existing = db.prepare("SELECT id FROM db_files WHERE owner_id = ? AND name = ?").get(owner, name);
+    if (existing) return { response: json({ error: "A database with this name already exists" }, 409), status: 409, owner };
     const dir = join(dataRoot(), "databases", owner);
     mkdirSync(dir, { recursive: true });
     const file = join(dir, `${name}.sqlite`);
-    writeFileSync(file, "", { flag: "wx" });
+    if (existsSync(file)) return { response: json({ error: "Database file already exists on disk" }, 409), status: 409, owner };
+    const sqlite = new DatabaseSync(file);
+    try {
+      sqlite.exec("CREATE TABLE IF NOT EXISTS _mobilecloud_meta (key TEXT PRIMARY KEY, value TEXT);");
+      sqlite.prepare("INSERT OR REPLACE INTO _mobilecloud_meta (key, value) VALUES ('initialized_at', ?)").run(String(Date.now()));
+    } finally {
+      sqlite.close();
+    }
     const id = newId();
     tx(db, () => {
       db.prepare("INSERT INTO db_files (id, owner_id, name, path, created_at) VALUES (?, ?, ?, ?, ?)").run(id, owner, name, file, Date.now());
       publish(db, owner, "configuration.updated", id, { resource: "database", id, name });
     });
-    log(owner, "info", "databases", `created ${name}.sqlite`);
-    return { response: json({ ok: true, bytes: statSync(file).size }), status: 201, owner };
+    log(owner, "info", "databases", `initialized ${name}.sqlite`);
+    return { response: json({ ok: true, id, bytes: statSync(file).size }), status: 201, owner };
+  }
+
+  if (method === "POST" && parts[0] === "databases" && parts[1] && parts[2] === "query") {
+    const row = db.prepare("SELECT id, name, path FROM db_files WHERE owner_id = ? AND id = ?").get(owner, parts[1]) as
+      | { id: string; name: string; path: string }
+      | undefined;
+    if (!row || !existsSync(row.path)) return { response: json({ error: "Database not found" }, 404), status: 404, owner };
+    const input = await body(req, 32 * 1024);
+    const sql = str(input.sql);
+    if (!sql || sql.length > 16_384) throw new RequestError(400, "A SQL query up to 16 KB is required");
+    const readOnly = input.readOnly !== false;
+    const sqlite = new DatabaseSync(row.path, readOnly ? { readOnly: true } : undefined);
+    try {
+      sqlite.exec("PRAGMA busy_timeout = 250;");
+      const trimmed = sql.trim();
+      if (/^(SELECT|WITH|EXPLAIN|PRAGMA)\b/i.test(trimmed)) {
+        const rows = sqlite.prepare(trimmed).all().slice(0, 100);
+        const columns = rows.length ? Object.keys(rows[0] as Record<string, unknown>) : [];
+        return { response: json({ ok: true, columns, rows, truncated: rows.length === 100 }), status: 200, owner };
+      }
+      if (readOnly) {
+        throw new RequestError(400, "Write SQL requires readOnly: false");
+      }
+      sqlite.exec(trimmed);
+      return { response: json({ ok: true, columns: [], rows: [], truncated: false }), status: 200, owner };
+    } catch (error) {
+      if (error instanceof RequestError) throw error;
+      throw new RequestError(400, error instanceof Error ? error.message : "SQL execution failed");
+    } finally {
+      sqlite.close();
+    }
+  }
+
+  if (method === "GET" && parts[0] === "databases" && parts[1] && parts[2] === "download") {
+    const row = db.prepare("SELECT id, name, path FROM db_files WHERE owner_id = ? AND id = ?").get(owner, parts[1]) as
+      | { id: string; name: string; path: string }
+      | undefined;
+    if (!row || !existsSync(row.path)) return { response: json({ error: "Database not found" }, 404), status: 404, owner };
+    const bytes = readFileSync(row.path);
+    const headers = new Headers({
+      "content-type": "application/x-sqlite3",
+      "content-disposition": `attachment; filename="${safeSlug(row.name, "database")}.sqlite"`,
+      "x-content-type-options": "nosniff",
+      "cache-control": "no-store",
+    });
+    return { response: new Response(bytes, { status: 200, headers }), status: 200, owner };
+  }
+
+  if (method === "DELETE" && parts[0] === "databases" && parts[1] && !parts[2]) {
+    const row = db.prepare("SELECT id, name, path FROM db_files WHERE owner_id = ? AND id = ?").get(owner, parts[1]) as
+      | { id: string; name: string; path: string }
+      | undefined;
+    if (!row) return { response: json({ error: "Database not found" }, 404), status: 404, owner };
+    tx(db, () => {
+      db.prepare("DELETE FROM db_files WHERE owner_id = ? AND id = ?").run(owner, row.id);
+      publish(db, owner, "configuration.updated", row.id, { resource: "database", id: row.id, name: row.name, deleted: true });
+    });
+    try { rmSync(row.path, { force: true }); } catch { /* Best-effort file removal */ }
+    log(owner, "warn", "databases", `deleted ${row.name}.sqlite`);
+    return { response: json({ ok: true }), status: 200, owner };
   }
 
   if (key === "POST functions") {
@@ -3415,7 +3530,7 @@ async function route(req: Request, parts: string[], requestId: string): Promise<
     }
     const input = await body(req);
     const url = new URL(req.url);
-    const result = executeFunction(row.source, {
+    const result = await executeFunctionAsync(row.source, {
       method: "POST",
       path: row.route,
       query: Object.fromEntries(url.searchParams),
@@ -3469,33 +3584,121 @@ async function route(req: Request, parts: string[], requestId: string): Promise<
       throw error;
     }
     log(owner, "info", "storage", `wrote ${bucket}/${keyName} (${bytes.length} bytes)`);
-    return { response: json({ ok: true, bytes: bytes.length }), status: 201, owner };
+    return { response: json({ ok: true, id, bytes: bytes.length }), status: 201, owner };
+  }
+
+  if (method === "GET" && parts[0] === "storage" && parts[1] && parts[2] === "download") {
+    const row = db.prepare("SELECT id, bucket, key, path, bytes FROM objects WHERE owner_id = ? AND id = ?").get(owner, parts[1]) as
+      | { id: string; bucket: string; key: string; path: string; bytes: number }
+      | undefined;
+    if (!row || !existsSync(row.path)) return { response: json({ error: "Object not found" }, 404), status: 404, owner };
+    const raw = readFileSync(row.path);
+    const filename = basename(row.key).replace(/[^A-Za-z0-9_.-]/g, "_") || "object.bin";
+    const headers = new Headers({
+      "content-type": "application/octet-stream",
+      "content-disposition": `attachment; filename="${filename}"`,
+      "x-content-type-options": "nosniff",
+      "cache-control": "no-store",
+    });
+    return { response: new Response(raw, { status: 200, headers }), status: 200, owner };
+  }
+
+  if (method === "DELETE" && parts[0] === "storage" && parts[1] && !parts[2]) {
+    const row = db.prepare("SELECT id, bucket, key, path FROM objects WHERE owner_id = ? AND id = ?").get(owner, parts[1]) as
+      | { id: string; bucket: string; key: string; path: string }
+      | undefined;
+    if (!row) return { response: json({ error: "Object not found" }, 404), status: 404, owner };
+    tx(db, () => {
+      db.prepare("DELETE FROM objects WHERE owner_id = ? AND id = ?").run(owner, row.id);
+      publish(db, owner, "configuration.updated", row.id, { resource: "object", id: row.id, bucket: row.bucket, key: row.key, deleted: true });
+    });
+    try { rmSync(row.path, { force: true }); } catch { /* Best-effort cleanup */ }
+    log(owner, "warn", "storage", `deleted ${row.bucket}/${row.key}`);
+    return { response: json({ ok: true }), status: 200, owner };
   }
 
   if (key === "POST team") {
     if (!hasPermission(role, "team.manage")) throw new RequestError(403, `Only an account ${roleFor("team.manage")} may manage the team.`);
     const input = await body(req);
-    const email = str(input.email).toLowerCase();
+    const email = requireEmail(input.email);
     const name = str(input.name);
-    if (!email.includes("@") || !name) return { response: json({ error: "Name and email are required" }, 400), status: 400, owner };
+    if (!name || name.length > 80) return { response: json({ error: "Name and email are required" }, 400), status: 400, owner };
     const requested = input.role === undefined ? "member" : str(input.role).toLowerCase();
     if (!(ROLES as readonly string[]).includes(requested)) {
       return { response: json({ error: "role must be one of owner, member, viewer" }, 400), status: 400, owner };
     }
     if (requested === "owner") return { response: json({ error: "An invite cannot grant the owner role. Promote the member after they join." }, 400), status: 400, owner };
     const id = newId();
+    const teamId = ensureOwnerTeam(db, user);
+    const rawToken = randomBytes(24).toString("base64url");
     tx(db, () => {
       db.prepare(
         "INSERT INTO invites (id, owner_id, email, name, role, email_sent, created_at) VALUES (?, ?, ?, ?, ?, 0, ?)",
       ).run(id, owner, email, name, requested, Date.now());
+      db.prepare(
+        `INSERT INTO team_invitations (id, team_id, email, role, token_hash, invited_by, status, created_at, expires_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?)
+         ON CONFLICT(team_id, email) DO UPDATE SET role = excluded.role, token_hash = excluded.token_hash, status = 'pending', expires_at = excluded.expires_at`,
+      ).run(id, teamId, email, requested, tokenHash(rawToken), owner, Date.now(), Date.now() + 7 * 24 * 60 * 60_000);
       publish(db, owner, "configuration.updated", id, { resource: "invite", id, email, name, role: requested });
     });
-    log(owner, "info", "team", `saved invite for ${email} as ${requested}. SMTP is not configured, so no email was sent.`);
-    return { response: json({ ok: true, emailSent: false, role: requested }), status: 201, owner };
+    let emailSent = false;
+    const transport = emailTransport();
+    if (transport) {
+      try {
+        const message = teamInviteEmail({
+          inviteeName: name,
+          inviterName: user.name,
+          role: requested,
+          inviteCode: rawToken,
+          consoleUrl: publicOrigin(),
+        });
+        await transport.send({ to: email, subject: message.subject, text: message.text, html: message.html });
+        db.prepare("UPDATE invites SET email_sent = 1 WHERE owner_id = ? AND id = ?").run(owner, id);
+        emailSent = true;
+      } catch (err) {
+        console.warn("Team invite delivery failed", err instanceof Error ? err.message : "unknown");
+      }
+    }
+    log(owner, "info", "team", emailSent
+      ? `invited ${email} as ${requested} and sent email notification`
+      : `saved invite for ${email} as ${requested}. SMTP is not configured, so no email was sent.`);
+    return { response: json({ ok: true, id, emailSent, role: requested }), status: 201, owner };
   }
 
-  // Role changes for an existing user or a pending invite. The last active
-  // owner cannot be demoted, so an account can never lock itself out.
+  if (key === "POST team/accept") {
+    const input = await body(req, 4096);
+    const inviteCode = str(input.inviteCode) || str(input.token);
+    if (!inviteCode) throw new RequestError(400, "An invite code is required");
+    const inv = db.prepare(
+      `SELECT ti.id, ti.team_id AS teamId, ti.email, ti.role, ti.status, ti.expires_at AS expiresAt, t.owner_id AS ownerId
+       FROM team_invitations ti JOIN teams t ON t.id = ti.team_id
+       WHERE ti.token_hash = ?`,
+    ).get(tokenHash(inviteCode)) as
+      | { id: string; teamId: string; email: string; role: string; status: string; expiresAt: number; ownerId: string }
+      | undefined;
+    if (!inv || inv.status !== "pending") throw new RequestError(404, "Invitation not found or already used");
+    if (inv.expiresAt <= Date.now()) throw new RequestError(410, "Invitation has expired");
+    if (inv.email.toLowerCase() !== user.email.toLowerCase()) {
+      throw new RequestError(403, "Sign in with the invited email address to accept this invitation");
+    }
+    tx(db, () => {
+      db.prepare(
+        `INSERT INTO team_members (id, team_id, user_id, role, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(team_id, user_id) DO UPDATE SET role = excluded.role, updated_at = excluded.updated_at`,
+      ).run(newId(), inv.teamId, user.id, inv.role, Date.now(), Date.now());
+      db.prepare("UPDATE users SET role = ? WHERE id = ?").run(inv.role, user.id);
+      db.prepare("UPDATE team_invitations SET status = 'accepted' WHERE id = ?").run(inv.id);
+      db.prepare("DELETE FROM invites WHERE owner_id = ? AND email = ?").run(inv.ownerId, inv.email);
+      publish(db, inv.ownerId, "configuration.updated", user.id, { resource: "member", id: user.id, role: inv.role });
+    });
+    return { response: json({ ok: true, teamId: inv.teamId, role: inv.role }), status: 200, owner };
+  }
+
+  // Role changes for a scoped team member or pending invite. The last active
+  // owner cannot be demoted, and cross-tenant users outside the owner's teams
+  // cannot be read or modified.
   if (method === "PATCH" && parts[0] === "team" && parts[1]) {
     if (!hasPermission(role, "team.manage")) throw new RequestError(403, `Only an account ${roleFor("team.manage")} may manage the team.`);
     const input = await body(req);
@@ -3504,15 +3707,17 @@ async function route(req: Request, parts: string[], requestId: string): Promise<
       return { response: json({ error: "role must be one of owner, member, viewer" }, 400), status: 400, owner };
     }
     const target = parts[1];
-    const member = db.prepare("SELECT id, name, email, role FROM users WHERE id = ?")
-      .get(target) as { id: string; name: string; email: string; role: string } | undefined;
+    const member = findScopedTeamMember(db, owner, target);
     if (member) {
       if (member.role === "owner" && requested !== "owner") {
-        const owners = db.prepare("SELECT COUNT(*) AS n FROM users WHERE role = 'owner' AND active = 1").get() as { n: number };
-        if (owners.n <= 1) return { response: json({ error: "The account must keep at least one owner." }, 400), status: 400, owner };
+        const owners = countScopedOwners(db, owner);
+        if (owners <= 1) return { response: json({ error: "The account must keep at least one owner." }, 400), status: 400, owner };
       }
       tx(db, () => {
         db.prepare("UPDATE users SET role = ? WHERE id = ?").run(requested, member.id);
+        db.prepare(
+          "UPDATE team_members SET role = ?, updated_at = ? WHERE user_id = ? AND team_id IN (SELECT id FROM teams WHERE owner_id = ?)",
+        ).run(requested, Date.now(), member.id, owner);
         publish(db, owner, "configuration.updated", member.id, { resource: "member", id: member.id, role: requested });
       });
       log(owner, "warn", "team", `set ${member.email} to ${requested}`);
@@ -3524,6 +3729,7 @@ async function route(req: Request, parts: string[], requestId: string): Promise<
     if (requested === "owner") return { response: json({ error: "An invite cannot grant the owner role." }, 400), status: 400, owner };
     tx(db, () => {
       db.prepare("UPDATE invites SET role = ? WHERE owner_id = ? AND id = ?").run(requested, owner, invite.id);
+      db.prepare("UPDATE team_invitations SET role = ? WHERE id = ? AND invited_by = ?").run(requested, invite.id, owner);
       publish(db, owner, "configuration.updated", invite.id, { resource: "invite", id: invite.id, role: requested });
     });
     log(owner, "info", "team", `set invite ${invite.email} to ${requested}`);
@@ -3539,21 +3745,27 @@ async function route(req: Request, parts: string[], requestId: string): Promise<
     if (invite) {
       tx(db, () => {
         db.prepare("DELETE FROM invites WHERE owner_id = ? AND id = ?").run(owner, invite.id);
+        db.prepare("UPDATE team_invitations SET status = 'revoked' WHERE id = ? AND invited_by = ?").run(invite.id, owner);
         publish(db, owner, "configuration.updated", invite.id, { resource: "invite", id: invite.id, removed: true });
       });
       log(owner, "warn", "team", `removed invite ${invite.email}`);
       return { response: json({ ok: true }), status: 200, owner };
     }
-    const member = db.prepare("SELECT id, email, role FROM users WHERE id = ?")
-      .get(target) as { id: string; email: string; role: string } | undefined;
+    const member = findScopedTeamMember(db, owner, target);
     if (!member) return { response: json({ error: "Team member not found" }, 404), status: 404, owner };
     if (member.role === "owner") {
-      const owners = db.prepare("SELECT COUNT(*) AS n FROM users WHERE role = 'owner' AND active = 1").get() as { n: number };
-      if (owners.n <= 1) return { response: json({ error: "The account must keep at least one owner." }, 400), status: 400, owner };
+      const owners = countScopedOwners(db, owner);
+      if (owners <= 1) return { response: json({ error: "The account must keep at least one owner." }, 400), status: 400, owner };
     }
     tx(db, () => {
-      db.prepare("UPDATE users SET active = 0 WHERE id = ?").run(member.id);
-      publish(db, owner, "configuration.updated", member.id, { resource: "member", id: member.id, active: false });
+      db.prepare("DELETE FROM team_members WHERE user_id = ? AND team_id IN (SELECT id FROM teams WHERE owner_id = ?)").run(member.id, owner);
+      // Only deactivate & wipe credentials globally if the user is not a member of any remaining team.
+      const stillInOtherTeam = db.prepare("SELECT 1 FROM team_members WHERE user_id = ? LIMIT 1").get(member.id);
+      if (!stillInOtherTeam) {
+        db.prepare("UPDATE users SET active = 0 WHERE id = ?").run(member.id);
+        revokeAccountCredentials(db, member.id, "deactivated");
+      }
+      publish(db, owner, "configuration.updated", member.id, { resource: "member", id: member.id, active: Boolean(stillInOtherTeam) });
     });
     log(owner, "warn", "team", `deactivated ${member.email}`);
     return { response: json({ ok: true }), status: 200, owner };
@@ -3864,8 +4076,53 @@ async function route(req: Request, parts: string[], requestId: string): Promise<
       db.prepare("UPDATE users SET plan = ? WHERE id = ?").run(plan, owner);
       publish(db, owner, "account.updated", owner, { id: owner, plan });
     });
-    log(owner, "info", "billing", `plan preference set to ${plan}. No payment provider is configured, so nothing was charged.`);
+    const stripeKey = process.env.MOBILECLOUD_STRIPE_SECRET_KEY?.trim();
+    log(owner, "info", "billing", stripeKey
+      ? `plan preference set to ${plan}. Checkout required via /api/billing/checkout before billing.`
+      : `plan preference set to ${plan}. No payment provider is configured, so nothing was charged.`);
     return { response: json({ ok: true, charged: false }), status: 200, owner };
+  }
+
+  if (key === "POST billing/checkout") {
+    if (role !== "owner") throw new RequestError(403, "Only an account owner may start billing checkout.");
+    requireRecentLogin(auth);
+    const plan = str((await body(req, 4096)).plan);
+    if (!["mesh", "hardware"].includes(plan)) {
+      return { response: json({ error: "Checkout is supported for paid plans (mesh, hardware)" }, 400), status: 400, owner };
+    }
+    const secret = process.env.MOBILECLOUD_STRIPE_SECRET_KEY?.trim();
+    const priceId = plan === "mesh"
+      ? process.env.MOBILECLOUD_STRIPE_PRICE_ID_MESH?.trim()
+      : process.env.MOBILECLOUD_STRIPE_PRICE_ID_HARDWARE?.trim();
+    if (!secret || !priceId) {
+      throw new RequestError(503, "Stripe billing is not configured on this server.");
+    }
+    const origin = publicOrigin() ?? effectiveOrigin(req, originPolicy());
+    if (!origin) throw new RequestError(503, "Configure MOBILECLOUD_PUBLIC_ORIGIN before starting checkout.");
+    const form = new URLSearchParams({
+      mode: "subscription",
+      "line_items[0][price]": priceId,
+      "line_items[0][quantity]": "1",
+      success_url: `${origin}/?billing=success&plan=${encodeURIComponent(plan)}`,
+      cancel_url: `${origin}/?billing=cancelled`,
+      customer_email: user.email,
+      client_reference_id: owner,
+    });
+    const stripeRes = await fetch("https://api.stripe.com/v1/checkout/sessions", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${secret}`,
+        "content-type": "application/x-www-form-urlencoded",
+      },
+      body: form.toString(),
+      signal: AbortSignal.timeout(10_000),
+    });
+    const payload = await stripeRes.json().catch(() => null) as { id?: string; url?: string; error?: { message?: string } } | null;
+    if (!stripeRes.ok || !payload?.url) {
+      throw new RequestError(502, payload?.error?.message ?? "Stripe checkout session creation failed.");
+    }
+    log(owner, "info", "billing", `started Stripe checkout session for ${plan}`);
+    return { response: json({ ok: true, provider: "stripe", sessionId: payload.id ?? null, checkoutUrl: payload.url }), status: 200, owner };
   }
 
   if (key === "POST profile") {
@@ -4240,6 +4497,8 @@ async function route(req: Request, parts: string[], requestId: string): Promise<
 
   if (key === "POST drives") {
     const name = safeSlug(str((await body(req)).name), "Drive name");
+    const existing = db.prepare("SELECT id FROM drives WHERE owner_id = ? AND name = ?").get(owner, name);
+    if (existing) return { response: json({ error: "A drive with this name already exists" }, 409), status: 409, owner };
     const dir = join(dataRoot(), "drives", owner, name);
     mkdirSync(dir, { recursive: true });
     const id = newId();
@@ -4248,29 +4507,157 @@ async function route(req: Request, parts: string[], requestId: string): Promise<
       publish(db, owner, "configuration.updated", id, { resource: "drive", id, name });
     });
     log(owner, "info", "drives", `created local directory ${name}`);
-    return { response: json({ ok: true }), status: 201, owner };
+    return { response: json({ ok: true, id }), status: 201, owner };
+  }
+
+  if (method === "GET" && parts[0] === "drives" && parts[1] && parts[2] === "files" && parts[3] === "download") {
+    const drive = db.prepare("SELECT id, name, path FROM drives WHERE owner_id = ? AND id = ?").get(owner, parts[1]) as
+      | { id: string; name: string; path: string }
+      | undefined;
+    if (!drive) return { response: json({ error: "Drive not found" }, 404), status: 404, owner };
+    const fileParam = new URL(req.url).searchParams.get("name") ?? "";
+    const target = resolveSafeDriveFile(drive.path, fileParam);
+    if (!existsSync(target) || statSync(target).isDirectory()) return { response: json({ error: "File not found" }, 404), status: 404, owner };
+    const bytes = readFileSync(target);
+    const filename = basename(target).replace(/[^A-Za-z0-9_.-]/g, "_") || "file.bin";
+    return {
+      response: new Response(bytes, {
+        status: 200,
+        headers: new Headers({
+          "content-type": "application/octet-stream",
+          "content-disposition": `attachment; filename="${filename}"`,
+          "x-content-type-options": "nosniff",
+          "cache-control": "no-store",
+        }),
+      }),
+      status: 200,
+      owner,
+    };
+  }
+
+  if (method === "GET" && parts[0] === "drives" && parts[1] && parts[2] === "files" && !parts[3]) {
+    const drive = db.prepare("SELECT id, name, path FROM drives WHERE owner_id = ? AND id = ?").get(owner, parts[1]) as
+      | { id: string; name: string; path: string }
+      | undefined;
+    if (!drive) return { response: json({ error: "Drive not found" }, 404), status: 404, owner };
+    mkdirSync(drive.path, { recursive: true });
+    const entries = readdirSync(drive.path, { withFileTypes: true })
+      .filter((entry) => entry.isFile())
+      .map((entry) => {
+        const info = statSync(join(drive.path, entry.name));
+        return { name: entry.name, bytes: info.size, modifiedAt: Math.round(info.mtimeMs) };
+      });
+    return { response: json({ drive: { id: drive.id, name: drive.name }, files: entries }), status: 200, owner };
+  }
+
+  if (method === "POST" && parts[0] === "drives" && parts[1] && parts[2] === "files" && !parts[3]) {
+    const drive = db.prepare("SELECT id, name, path FROM drives WHERE owner_id = ? AND id = ?").get(owner, parts[1]) as
+      | { id: string; name: string; path: string }
+      | undefined;
+    if (!drive) return { response: json({ error: "Drive not found" }, 404), status: 404, owner };
+    const input = await body(req, 1_350_000);
+    const name = str(input.name);
+    const target = resolveSafeDriveFile(drive.path, name);
+    const content = str(input.contentBase64);
+    if (!content || content.length > 1_333_336) throw new RequestError(400, "Provide base64 file content up to 1 MB");
+    const bytes = Buffer.from(content, "base64");
+    if (bytes.length > 1_000_000 || bytes.toString("base64") !== content) throw new RequestError(400, "Provide base64 file content up to 1 MB");
+    mkdirSync(drive.path, { recursive: true });
+    writeFileSync(target, bytes);
+    tx(db, () => publish(db, owner, "configuration.updated", drive.id, { resource: "drive_file", id: drive.id, name }));
+    return { response: json({ ok: true, name: basename(target), bytes: bytes.length }), status: 201, owner };
+  }
+
+  if (method === "DELETE" && parts[0] === "drives" && parts[1] && parts[2] === "files" && !parts[3]) {
+    const drive = db.prepare("SELECT id, name, path FROM drives WHERE owner_id = ? AND id = ?").get(owner, parts[1]) as
+      | { id: string; name: string; path: string }
+      | undefined;
+    if (!drive) return { response: json({ error: "Drive not found" }, 404), status: 404, owner };
+    const fileParam = new URL(req.url).searchParams.get("name") ?? "";
+    const target = resolveSafeDriveFile(drive.path, fileParam);
+    if (!existsSync(target)) return { response: json({ error: "File not found" }, 404), status: 404, owner };
+    rmSync(target, { force: true });
+    return { response: json({ ok: true }), status: 200, owner };
+  }
+
+  if (method === "DELETE" && parts[0] === "drives" && parts[1] && !parts[2]) {
+    const drive = db.prepare("SELECT id, name, path FROM drives WHERE owner_id = ? AND id = ?").get(owner, parts[1]) as
+      | { id: string; name: string; path: string }
+      | undefined;
+    if (!drive) return { response: json({ error: "Drive not found" }, 404), status: 404, owner };
+    tx(db, () => {
+      db.prepare("DELETE FROM drives WHERE owner_id = ? AND id = ?").run(owner, drive.id);
+      publish(db, owner, "configuration.updated", drive.id, { resource: "drive", id: drive.id, deleted: true });
+    });
+    try { rmSync(drive.path, { recursive: true, force: true }); } catch { /* Best-effort directory removal */ }
+    log(owner, "warn", "drives", `deleted local directory ${drive.name}`);
+    return { response: json({ ok: true }), status: 200, owner };
+  }
+
+  if (key === "POST terminal/ticket") {
+    if (role !== "owner") throw new RequestError(403, "Only an account owner may open a full device terminal session.");
+    const engineUrl = process.env.MOBILECLOUD_ENGINE?.trim().replace(/\/$/, "");
+    const operatorToken = process.env.MOBILECLOUD_OPERATOR_TOKEN?.trim();
+    if (!engineUrl || !operatorToken) {
+      throw new RequestError(503, "Core engine terminal gateway is not configured (set MOBILECLOUD_ENGINE and MOBILECLOUD_OPERATOR_TOKEN).");
+    }
+    const ticketRes = await fetch(`${engineUrl}/terminal/ticket`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${operatorToken}`,
+        accept: "application/json",
+      },
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!ticketRes.ok) {
+      throw new RequestError(502, `Core engine terminal ticket request failed (HTTP ${ticketRes.status}).`);
+    }
+    const data = await ticketRes.json() as { ticket?: string; expires_in?: number; subprotocol?: string };
+    const wsBase = engineUrl.replace(/^http/i, "ws");
+    return {
+      response: json({
+        ticket: data.ticket,
+        expires_in: data.expires_in ?? 30,
+        subprotocol: data.subprotocol ?? "mobilecloud.terminal.v1",
+        gateway: `${wsBase}/terminal/ws`,
+      }),
+      status: 200,
+      owner,
+    };
   }
 
   if (key === "POST shell") {
     const command = str((await body(req)).command);
     const [bin, arg] = command.split(/\s+/);
     let output = "";
-    if (bin === "help") output = "help, whoami, projects, deployments, metrics, zones";
-    else if (bin === "zones") {
+    if (bin === "help") output = "help, whoami, status, projects, deployments, domains, builds, databases, metrics, zones";
+    else if (bin === "status") {
+      const m = collectMetrics(db, owner, operatorMetrics);
+      output = `user: ${user.email} (${user.role})\nprojects: ${listProjects(owner).length}\ndeployments: ${listDeployments(owner).length}\ndomains: ${listDomains(owner).length}\ndatabases: ${listDatabases(owner).length}\nuptime: ${m.processUptimeSec}s`;
+    } else if (bin === "zones") {
       const rows = db.prepare("SELECT name, policy FROM dns_zones WHERE owner_id = ? ORDER BY name").all(owner) as { name: string; policy: string }[];
-      output = rows.length ? rows.map((zone) => `${zone.name} ${zone.policy} (stored locally, not published)`).join("\n") : "no zones";
+      output = rows.length ? rows.map((zone) => `${zone.name} ${zone.policy}`).join("\n") : "no zones";
     } else if (bin === "whoami") output = `${user.name} <${user.email}> ${user.role}`;
     else if (bin === "projects") {
       const rows = listProjects(owner);
-      output = rows.length ? rows.map((p) => p.name).join("\n") : "no projects";
+      output = rows.length ? rows.map((p) => `${p.name} (${p.framework})`).join("\n") : "no projects";
     } else if (bin === "deployments") {
       const rows = listDeployments(owner);
       output = rows.length ? rows.map((d) => `${d.project} ${d.status}`).join("\n") : "no deployments";
+    } else if (bin === "domains") {
+      const rows = listDomains(owner);
+      output = rows.length ? rows.map((d) => `${d.host} [${d.status}]`).join("\n") : "no domains";
+    } else if (bin === "builds") {
+      const rows = listAccountBuilds(db, owner);
+      output = rows.length ? rows.slice(0, 10).map((b) => `${b.id} ${b.target} ${b.status}`).join("\n") : "no builds";
+    } else if (bin === "databases") {
+      const rows = listDatabases(owner);
+      output = rows.length ? rows.map((d) => `${d.name}.sqlite (${d.bytes ?? 0} bytes)`).join("\n") : "no databases";
     } else if (bin === "metrics") {
       const m = collectMetrics(db, owner, operatorMetrics);
       output = `uptime ${m.processUptimeSec}s\nmemory ${m.memoryUsedPct ?? "n/a"}%\nresponse ${m.responseAvgMs ?? "n/a"} ms (${m.responseSamples} samples)`;
     } else if (bin === "deploy" && arg) {
-      output = "refused: deploy from the shell is not wired to a build runner";
+      output = "Use POST /api/deployments or the Deploy button; or open the full PTY CloudShell for host build commands.";
     } else output = `unknown command: ${bin || "(empty)"}`;
     log(owner, "info", "shell", `$ ${command || "(empty)"}`);
     return { response: json({ output }), status: 200, owner };
@@ -4573,13 +4960,90 @@ function listLogs(owner: string) {
   ).all(owner);
 }
 
+function ensureOwnerTeam(db: DatabaseSync, user: User): string {
+  const existing = db.prepare("SELECT id FROM teams WHERE owner_id = ? ORDER BY created_at ASC LIMIT 1").get(user.id) as { id: string } | undefined;
+  if (existing) return existing.id;
+  const teamId = newId();
+  const slug = `team-${user.id.slice(0, 12)}-${randomBytes(3).toString("hex")}`;
+  const now = Date.now();
+  tx(db, () => {
+    db.prepare("INSERT INTO teams (id, owner_id, name, slug, plan, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+      .run(teamId, user.id, `${user.name}'s Workspace`, slug, user.plan, now, now);
+    db.prepare(
+      "INSERT OR IGNORE INTO team_members (id, team_id, user_id, role, created_at, updated_at) VALUES (?, ?, ?, 'owner', ?, ?)",
+    ).run(newId(), teamId, user.id, now, now);
+  });
+  return teamId;
+}
+
+function findScopedTeamMember(
+  db: DatabaseSync,
+  owner: string,
+  targetUserId: string,
+): { id: string; name: string; email: string; role: string } | undefined {
+  return db.prepare(
+    `SELECT u.id, u.name, u.email, tm.role
+     FROM team_members tm
+     JOIN teams t ON t.id = tm.team_id
+     JOIN users u ON u.id = tm.user_id
+     WHERE t.owner_id = ? AND u.id = ?
+     LIMIT 1`,
+  ).get(owner, targetUserId) as { id: string; name: string; email: string; role: string } | undefined;
+}
+
+function countScopedOwners(db: DatabaseSync, owner: string): number {
+  const row = db.prepare(
+    `SELECT COUNT(*) AS n
+     FROM team_members tm
+     JOIN teams t ON t.id = tm.team_id
+     JOIN users u ON u.id = tm.user_id
+     WHERE t.owner_id = ? AND tm.role = 'owner' AND u.active = 1`,
+  ).get(owner) as { n: number };
+  return Number(row?.n ?? 0);
+}
+
+function revokeAccountCredentials(db: DatabaseSync, userId: string, reason: string): void {
+  const now = Date.now();
+  const sessions = db.prepare("SELECT id FROM sessions WHERE user_id = ?").all(userId) as { id: string | null }[];
+  db.prepare("DELETE FROM sessions WHERE user_id = ?").run(userId);
+  db.prepare("UPDATE access_tokens SET expires_at = ? WHERE owner_id = ? AND (expires_at IS NULL OR expires_at > ?)").run(now, userId, now);
+  db.prepare("UPDATE refresh_tokens SET revoked = 1 WHERE user_id = ?").run(userId);
+  db.prepare("UPDATE connected_devices SET revoked = 1, revoked_at = ? WHERE owner_id = ? AND revoked = 0").run(now, userId);
+  for (const s of sessions) {
+    if (s.id) publish(db, userId, "session.revoked", s.id, { sessionId: s.id, reason });
+  }
+}
+
+function resolveSafeDriveFile(driveRoot: string, fileName: string): string {
+  const clean = fileName.trim();
+  if (!clean || clean.length > 120 || clean.includes("/") || clean.includes("\\") || clean.includes("\0") || clean === "." || clean === "..") {
+    throw new RequestError(400, "Enter a valid single filename without directory separators");
+  }
+  const rootAbs = resolve(driveRoot);
+  const full = resolve(rootAbs, clean);
+  if (!full.startsWith(rootAbs + (process.platform === "win32" ? "\\" : "/")) && full !== rootAbs) {
+    throw new RequestError(400, "Invalid drive file path");
+  }
+  return full;
+}
+
 function listTeam(owner: string) {
-  const self = openDb().prepare("SELECT id, name, email, role FROM users WHERE id = ?").get(owner) as { id: string; name: string; email: string; role: string };
-  const invites = openDb().prepare(
+  const db = openDb();
+  const self = db.prepare("SELECT id, name, email, role FROM users WHERE id = ?").get(owner) as { id: string; name: string; email: string; role: string };
+  const members = db.prepare(
+    `SELECT DISTINCT u.id, u.name, u.email, tm.role
+     FROM team_members tm
+     JOIN teams t ON t.id = tm.team_id
+     JOIN users u ON u.id = tm.user_id
+     WHERE t.owner_id = ? AND u.id != ? AND u.active = 1
+     ORDER BY u.created_at ASC`,
+  ).all(owner, owner) as { id: string; name: string; email: string; role: string }[];
+  const invites = db.prepare(
     "SELECT id, name, email, role, email_sent AS emailSent FROM invites WHERE owner_id = ? ORDER BY created_at DESC",
   ).all(owner) as { id: string; name: string; email: string; role: string; emailSent: number }[];
   return [
     { ...self, emailSent: true },
+    ...members.map((row) => ({ ...row, emailSent: true })),
     ...invites.map((row) => ({ ...row, emailSent: row.emailSent === 1 })),
   ];
 }
@@ -4645,10 +5109,13 @@ function readStellarExecutions() {
 }
 
 function billing(user: User) {
+  const stripeKey = process.env.MOBILECLOUD_STRIPE_SECRET_KEY?.trim();
   return {
     plan: user.plan,
-    provider: null,
+    provider: stripeKey ? "stripe" : null,
     charged: false,
-    detail: "No payment provider is configured. Changing the plan only stores a preference and does not bill a card.",
+    detail: stripeKey
+      ? "Stripe billing is configured. Use /api/billing/checkout to start a paid plan subscription."
+      : "No payment provider is configured. Changing the plan only stores a preference and does not bill a card.",
   };
 }

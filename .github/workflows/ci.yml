@@ -32,6 +32,8 @@ jobs:
       #                 replay, sybil, forged signature)
       - name: Rust workspace tests
         run: cargo test --workspace --release
+      - name: Audit Rust dependencies
+        run: cargo install --locked cargo-audit && cargo audit
       - name: Build Soroban WASM
         run: cargo build -p por-verifier --target wasm32-unknown-unknown --release
 
@@ -82,9 +84,9 @@ jobs:
       - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # android-actions/setup-android@v3
         with:
           packages: 'platforms;android-35 build-tools;35.0.0 ndk;27.1.12297006 cmake;3.22.1'
-      - name: Compile and lint debug
+      - name: Compile, test and lint debug
         working-directory: android-app
-        run: bash ./gradlew --no-daemon :app:compileDebugKotlin :app:lintDebug
+        run: bash ./gradlew --no-daemon :app:testDebugUnitTest :app:compileDebugKotlin :app:lintDebug
 
   android:
     name: Android verified release APK
@@ -142,5 +144,7 @@ jobs:
         run: node scripts/radar.mjs --check
       - name: Integrity manifest matches tracked files
         run: node scripts/integrity-manifest.mjs
+      - name: Generate CycloneDX SBOM
+        run: node scripts/generate-sbom.mjs
       - name: Documentation links resolve
         run: node scripts/check-docs.mjs

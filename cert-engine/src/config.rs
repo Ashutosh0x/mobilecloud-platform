@@ -201,11 +201,20 @@ impl CertConfig {
             }
         }
         let zone = self.zone();
-        if !self.identifiers().iter().any(|name| name == &zone || name.ends_with(&format!(".{zone}"))) {
-            return Err(ConfigError::ZoneMismatch { zone, domain: self.domain.clone() });
+        if !self
+            .identifiers()
+            .iter()
+            .any(|name| name == &zone || name.ends_with(&format!(".{zone}")))
+        {
+            return Err(ConfigError::ZoneMismatch {
+                zone,
+                domain: self.domain.clone(),
+            });
         }
         if self.renew_days_before_expiry > SIMULATED_LIFETIME_DAYS as u32 {
-            return Err(ConfigError::RenewWindowTooLarge(self.renew_days_before_expiry));
+            return Err(ConfigError::RenewWindowTooLarge(
+                self.renew_days_before_expiry,
+            ));
         }
         Ok(())
     }
@@ -375,30 +384,47 @@ mod tests {
         assert!(AcmeProvider::LetsEncryptStaging.is_staging());
         assert!(AcmeProvider::LetsEncryptStaging.is_public());
         assert!(!AcmeProvider::InternalCA.is_public());
-        assert_eq!(AcmeProvider::parse("GTS"), Some(AcmeProvider::GoogleTrustServices));
+        assert_eq!(
+            AcmeProvider::parse("GTS"),
+            Some(AcmeProvider::GoogleTrustServices)
+        );
         assert_eq!(AcmeProvider::parse("nope"), None);
     }
 
     #[test]
     fn validate_rejects_bad_domains_and_oversized_renew_windows() {
-        let good = CertConfig::new("furlpay.com", AcmeProvider::LetsEncrypt).with_san("www.furlpay.com");
+        let good =
+            CertConfig::new("furlpay.com", AcmeProvider::LetsEncrypt).with_san("www.furlpay.com");
         assert!(good.validate().is_ok());
 
         let empty = CertConfig::new("", AcmeProvider::LetsEncrypt);
-        assert!(matches!(empty.validate(), Err(ConfigError::InvalidDomain(_))));
+        assert!(matches!(
+            empty.validate(),
+            Err(ConfigError::InvalidDomain(_))
+        ));
 
         let mut oversized = CertConfig::new("furlpay.com", AcmeProvider::LetsEncrypt);
         oversized.renew_days_before_expiry = 120;
-        assert_eq!(oversized.validate(), Err(ConfigError::RenewWindowTooLarge(120)));
+        assert_eq!(
+            oversized.validate(),
+            Err(ConfigError::RenewWindowTooLarge(120))
+        );
 
-        let mismatch = CertConfig::new("furlpay.com", AcmeProvider::LetsEncrypt).with_zone("other.com");
-        assert!(matches!(mismatch.validate(), Err(ConfigError::ZoneMismatch { .. })));
+        let mismatch =
+            CertConfig::new("furlpay.com", AcmeProvider::LetsEncrypt).with_zone("other.com");
+        assert!(matches!(
+            mismatch.validate(),
+            Err(ConfigError::ZoneMismatch { .. })
+        ));
     }
 
     #[test]
     fn parse_addr_accepts_a_port_or_a_socket() {
         assert_eq!(parse_addr("MC_CERT_API", "8054").unwrap().port(), 8054);
-        assert_eq!(parse_addr("MC_CERT_API", "10.0.0.1:9000").unwrap().port(), 9000);
+        assert_eq!(
+            parse_addr("MC_CERT_API", "10.0.0.1:9000").unwrap().port(),
+            9000
+        );
         assert!(parse_addr("MC_CERT_API", "nonsense").is_err());
     }
 }

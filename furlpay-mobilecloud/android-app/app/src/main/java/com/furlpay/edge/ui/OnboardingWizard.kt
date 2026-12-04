@@ -58,6 +58,7 @@ fun OnboardingWizard(
     var step by remember { mutableStateOf(0) }
     var optedIn by remember { mutableStateOf(false) }
     var enrollState by remember { mutableStateOf(EnrollState.IDLE) }
+    var hardwareBacked by remember { mutableStateOf<Boolean?>(null) }
 
     Scaffold(
         topBar = { TopAppBar(title = { Text("Edge Node Setup (${step + 1}/4)") }) }
@@ -74,16 +75,30 @@ fun OnboardingWizard(
                 1 -> IdentityStep(
                     strongBox = strongBox,
                     enrollState = enrollState,
+                    hardwareBacked = hardwareBacked,
                     onEnroll = {
                         scope.launch {
                             enrollState = EnrollState.RUNNING
                             val result = withContext(Dispatchers.IO) {
                                 runCatching {
                                     MtlsKeyStoreManager.ensureDeviceKeyPair(nodeId)
-                                    MtlsKeyStoreManager.buildCertificateSigningRequest(nodeId)
+                                    val csr = MtlsKeyStoreManager.buildCertificateSigningRequest(nodeId)
+                                    val backed = MtlsKeyStoreManager.isDeviceKeyHardwareBacked()
+                                    // Persist the CSR so the Control-Plane CA
+                                    // enrollment step can retrieve and submit it;
+                                    // it must not be generated and then discarded.
+                                    FurlPayApp.nodePrefs(context).edit()
+                                        .putString(FurlPayApp.KEY_PENDING_CSR, csr)
+                                        .apply()
+                                    backed
                                 }
                             }
-                            enrollState = if (result.isSuccess) EnrollState.DONE else EnrollState.FAILED
+                            result.onSuccess {
+                                hardwareBacked = it
+                                enrollState = EnrollState.DONE
+                            }.onFailure {
+                                enrollState = EnrollState.FAILED
+                            }
                         }
                     }
                 )
@@ -142,13 +157,18 @@ private fun ConsentStep(optedIn: Boolean, onOptIn: (Boolean) -> Unit) {
 }
 
 @Composable
-private fun IdentityStep(strongBox: Boolean, enrollState: EnrollState, onEnroll: () -> Unit) {
+private fun IdentityStep(
+    strongBox: Boolean,
+    enrollState: EnrollState,
+    hardwareBacked: Boolean?,
+    onEnroll: () -> Unit
+) {
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Hardware Identity", style = MaterialTheme.typography.titleMedium)
             Text(
-                if (strongBox) "StrongBox secure element detected — an EC P-256 key will be provisioned in the dedicated HSM."
-                else "No StrongBox on this device — falling back to the hardware-backed TEE key store.",
+                if (strongBox) "StrongBox secure element detected — a hardware-backed EC P-256 key will be provisioned."
+                else "No StrongBox detected — a hardware-backed TEE key will be provisioned where available.",
                 style = MaterialTheme.typography.bodyMedium
             )
             when (enrollState) {
@@ -157,7 +177,22 @@ private fun IdentityStep(strongBox: Boolean, enrollState: EnrollState, onEnroll:
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                     Text("Generating EC-256 key → building PKCS#10 CSR…", style = MaterialTheme.typography.bodySmall)
                 }
-                EnrollState.DONE -> Text("mTLS identity enrolled and CSR generated.", style = MaterialTheme.typography.bodyMedium)
+                EnrollState.DONE -> {
+                    Text(
+                        "Device key provisioned; a PKCS#10 CSR is staged for Control-Plane CA enrollment.",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    // AND-15: report the key's verified backing, not the requested
+                    // (StrongBox) capability the device merely advertises.
+                    Text(
+                        text = when (hardwareBacked) {
+                            true -> "Verified: key is hardware-backed (StrongBox / TEE)."
+                            false -> "Warning: key is NOT hardware-backed on this device — identity guarantee is degraded."
+                            null -> "Hardware-backing could not be verified."
+                        },
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
                 EnrollState.FAILED -> Text("Enrollment failed. Tap to retry.", style = MaterialTheme.typography.bodyMedium)
             }
         }

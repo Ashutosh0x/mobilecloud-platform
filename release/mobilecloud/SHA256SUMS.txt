@@ -1,0 +1,2 @@
+450f60d53110806bfb5bd80ea4b13158b76139bac2613383b7e17455f05ac976  MobileCloud-Setup-x64.exe
+dfdd2ab7efe1c0529c70f8e8f4314728a30f94e4c8bd3fcb8d237378aeaaa5ef  MobileCloud-Portable-x64.zip

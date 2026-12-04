@@ -76,10 +76,16 @@ object HardwareAttestation {
     }
 
     /** Create the identity key if absent; report the true security level. */
-    fun ensureIdentityKey(): Result = tryLevel { provision(rotate = false) }
+    fun ensureIdentityKey(strictHardware: Boolean = false, requireUserAuth: Boolean = false): Result =
+        tryLevel { provision(rotate = false, strictHardware = strictHardware, requireUserAuth = requireUserAuth) }
+
+    /** Strict hardware check: rejects software-only Keystore fallbacks. */
+    fun ensureHardwareBackedKey(requireUserAuth: Boolean = false): Result =
+        ensureIdentityKey(strictHardware = true, requireUserAuth = requireUserAuth)
 
     /** Explicit rotation: delete + regenerate both the anchor and the seed. */
-    fun rotateKey(): Result = tryLevel { provision(rotate = true) }
+    fun rotateKey(strictHardware: Boolean = false, requireUserAuth: Boolean = false): Result =
+        tryLevel { provision(rotate = true, strictHardware = strictHardware, requireUserAuth = requireUserAuth) }
 
     /**
      * Ed25519 (Soroban) signature over a 32-byte attestation digest, or `null`
@@ -117,7 +123,7 @@ object HardwareAttestation {
         val created: Boolean,
     )
 
-    private fun provision(rotate: Boolean): Result {
+    private fun provision(rotate: Boolean, strictHardware: Boolean = false, requireUserAuth: Boolean = false): Result {
         val ks = loadKeystore()
         if (rotate) {
             ks.deleteEntry(ANCHOR_ALIAS)
@@ -127,8 +133,18 @@ object HardwareAttestation {
         // algorithm the Soroban verifier rejects.
         ks.deleteEntry(LEGACY_EC_ALIAS)
 
-        ensureAnchor(ks)
+        ensureAnchor(ks, requireUserAuth = requireUserAuth)
         val level = anchorSecurityLevel(ks)
+        if (strictHardware && (level == "SOFTWARE" || level == "ERROR" || level.startsWith("UNKNOWN"))) {
+            ks.deleteEntry(ANCHOR_ALIAS)
+            clearStoredIdentity()
+            return Result(
+                securityLevel = "SOFTWARE_REJECTED",
+                keyAlgorithm = "-",
+                publicKeySha256 = "-",
+                detail = "Hardware-backed Keystore (StrongBox or TEE) is required; software Keystore rejected.",
+            )
+        }
         val identity = identityFor(ks)
         val publicKey = identity.publicKey
         return Result(
@@ -157,20 +173,20 @@ object HardwareAttestation {
 
     // ---- Hardware anchor (AES-256-GCM inside AndroidKeyStore) ----------------
 
-    private fun ensureAnchor(ks: KeyStore) {
+    private fun ensureAnchor(ks: KeyStore, requireUserAuth: Boolean = false) {
         if (ks.containsAlias(ANCHOR_ALIAS)) return
         try {
-            generateAnchor(strongBox = true)
+            generateAnchor(strongBox = true, requireUserAuth = requireUserAuth)
         } catch (e: StrongBoxUnavailableException) {
-            generateAnchor(strongBox = false)
+            generateAnchor(strongBox = false, requireUserAuth = requireUserAuth)
         } catch (e: Exception) {
             // Some OEM keystores reject StrongBox with a generic provider error
             // instead of StrongBoxUnavailableException; retry on the TEE.
-            generateAnchor(strongBox = false)
+            generateAnchor(strongBox = false, requireUserAuth = requireUserAuth)
         }
     }
 
-    private fun generateAnchor(strongBox: Boolean) {
+    private fun generateAnchor(strongBox: Boolean, requireUserAuth: Boolean = false) {
         val spec = KeyGenParameterSpec.Builder(
             ANCHOR_ALIAS,
             KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
@@ -180,6 +196,13 @@ object HardwareAttestation {
             .setKeySize(256)
             .apply {
                 if (strongBox && Build.VERSION.SDK_INT >= 28) setIsStrongBoxBacked(true)
+                if (requireUserAuth && Build.VERSION.SDK_INT >= 30) {
+                    setUserAuthenticationRequired(true)
+                    setUserAuthenticationParameters(
+                        300,
+                        KeyProperties.AUTH_BIOMETRIC_STRONG or KeyProperties.AUTH_DEVICE_CREDENTIAL,
+                    )
+                }
             }
             .build()
         KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")

@@ -6,14 +6,16 @@
 //! on every Acurast node, in CI, and in the security audit — exercises the
 //! identical case matrix.
 
-use por_kernel::accounting::t1_settlement::{compute_settlement_aware_ratio, ClearingCalendar, TransitState};
+use por_kernel::accounting::t1_settlement::{
+    compute_settlement_aware_ratio, ClearingCalendar, TransitState,
+};
 use por_kernel::envelope::{
-    canonicalize, base64url_decode, base64url_encode, sha256_hex, AssetIdentifier, EnvelopeHeader,
+    base64url_decode, base64url_encode, canonicalize, sha256_hex, AssetIdentifier, EnvelopeHeader,
     EnvelopePayload, EvidenceEnvelope, SourceEntity, MAX_ENVELOPE_TTL_SECS, SCHEMA_VERSION,
 };
 use por_kernel::{
     classify_reserve_state, execute_reconciliation, PoRError, ReconciliationInput, ReserveStatus,
-    U256, HEALTHY_BPS, WARNING_FLOOR_BPS,
+    HEALTHY_BPS, U256, WARNING_FLOOR_BPS,
 };
 
 // ---------------------------------------------------------------------------
@@ -83,12 +85,16 @@ fn ten_thousand_reconciliation_cases() {
                 // Invariant 1: backing/liabilities sums match checked u128 math.
                 assert_eq!(
                     output.total_backing_base,
-                    settled.checked_add(transit).expect("kernel summed but u128 overflows"),
+                    settled
+                        .checked_add(transit)
+                        .expect("kernel summed but u128 overflows"),
                     "case {case}"
                 );
                 assert_eq!(
                     output.total_liabilities_base,
-                    supply.checked_add(redeems).expect("kernel summed but u128 overflows"),
+                    supply
+                        .checked_add(redeems)
+                        .expect("kernel summed but u128 overflows"),
                     "case {case}"
                 );
                 // Invariant 2: status tier matches the basis-point thresholds.
@@ -103,11 +109,7 @@ fn ten_thousand_reconciliation_cases() {
                     assert_eq!(output.status, ReserveStatus::Critical, "case {case}");
                 }
                 // Invariant 3: net difference consistency.
-                let expected_diff = if output.total_backing_base >= output.total_liabilities_base {
-                    output.total_backing_base - output.total_liabilities_base
-                } else {
-                    output.total_liabilities_base - output.total_backing_base
-                };
+                let expected_diff = output.total_backing_base.abs_diff(output.total_liabilities_base);
                 assert_eq!(output.net_difference_base, expected_diff, "case {case}");
                 // Invariant 4 (exactness cross-check for small cases): the
                 // 256-bit ratio must equal naive u128 math when the scaled
@@ -116,25 +118,26 @@ fn ten_thousand_reconciliation_cases() {
                 // ZeroSupply uses the 10,000-bps convention — naive division
                 // does not apply, so the exactness check skips it.
                 if output.total_liabilities_base > 0 {
-                if let Some(backing) = u128::checked_mul(output.total_backing_base, 10_000) {
-                    let naive_bps = backing / output.total_liabilities_base;
-                    assert!(
-                        naive_bps <= u32::MAX as u128,
-                        "case {case}: naive ratio exceeds u32 but kernel returned Ok"
-                    );
-                    assert_eq!(output.reserve_ratio_bps as u128, naive_bps, "case {case}");
-                }
+                    if let Some(backing) = u128::checked_mul(output.total_backing_base, 10_000) {
+                        let naive_bps = backing / output.total_liabilities_base;
+                        assert!(
+                            naive_bps <= u32::MAX as u128,
+                            "case {case}: naive ratio exceeds u32 but kernel returned Ok"
+                        );
+                        assert_eq!(output.reserve_ratio_bps as u128, naive_bps, "case {case}");
+                    }
                 }
                 // Invariant 5: 5-tier state machine never panics.
-                let tier = classify_reserve_state(&output, rng.next_u64() % 100_000, transit > 0, false);
+                let tier =
+                    classify_reserve_state(&output, rng.next_u64() % 100_000, transit > 0, false);
                 let _ = tier;
             }
             Err(PoRError::ArithmeticOverflow) => {
                 // Explicit overflow is acceptable ONLY when true 256-bit math
                 // overflows: settled + transit, supply + redeems, or the
                 // bps scaling genuinely exceed bounds.
-                let sum_overflow = settled.checked_add(transit).is_none()
-                    || supply.checked_add(redeems).is_none();
+                let sum_overflow =
+                    settled.checked_add(transit).is_none() || supply.checked_add(redeems).is_none();
                 let ratio_overflow = !sum_overflow
                     && U256::from_u128(settled.checked_add(transit).unwrap())
                         .checked_mul(&U256::from_u64(10_000))
@@ -142,9 +145,8 @@ fn ten_thousand_reconciliation_cases() {
                 // Fourth legal source: the final ratio exceeds u32::MAX bps
                 // (>429,496x over-collateralization) — typed overflow, never
                 // clamped (kernel design invariant).
-                let ratio_exceeds_u32 = !sum_overflow
-                    && supply.checked_add(redeems).unwrap_or(1) > 0
-                    && {
+                let ratio_exceeds_u32 =
+                    !sum_overflow && supply.checked_add(redeems).unwrap_or(1) > 0 && {
                         let backing = settled.checked_add(transit).unwrap();
                         let liabilities = supply.checked_add(redeems).unwrap();
                         // 256-bit ratio via the kernel's own primitive.
@@ -204,7 +206,10 @@ fn ratio_overflow_is_typed_not_clamped() {
         pending_deposits_transit: 0,
         pending_redeem_transit: 0,
     };
-    assert_eq!(execute_reconciliation(&input), Err(PoRError::ArithmeticOverflow));
+    assert_eq!(
+        execute_reconciliation(&input),
+        Err(PoRError::ArithmeticOverflow)
+    );
 }
 
 #[test]
@@ -281,7 +286,13 @@ fn ten_thousand_evidence_envelopes() {
         };
 
         let sealed = std::panic::catch_unwind(|| {
-            EvidenceEnvelope::seal(header_for(case as u64), payload, sequence, "sig".into(), snapshot)
+            EvidenceEnvelope::seal(
+                header_for(case as u64),
+                payload,
+                sequence,
+                "sig".into(),
+                snapshot,
+            )
         })
         .unwrap_or_else(|_| panic!("case {case}: seal panicked"));
 
@@ -292,8 +303,12 @@ fn ten_thousand_evidence_envelopes() {
         };
 
         // Well-formed envelopes validate inside the TTL window.
-        env.validate(snapshot).expect("case {case}: valid envelope rejected");
-        assert!(env.validate(snapshot + MAX_ENVELOPE_TTL_SECS).is_ok(), "case {case}");
+        env.validate(snapshot)
+            .expect("case {case}: valid envelope rejected");
+        assert!(
+            env.validate(snapshot + MAX_ENVELOPE_TTL_SECS).is_ok(),
+            "case {case}"
+        );
         assert_eq!(
             env.validate(snapshot + MAX_ENVELOPE_TTL_SECS + 1),
             Err(PoRError::StaleEvidence),
@@ -302,7 +317,11 @@ fn ten_thousand_evidence_envelopes() {
 
         // Tampering with ANY amount must break the canonical digest.
         let mut tampered = env.clone();
-        tampered.payload.settled_shares = if settled == "1" { "2".into() } else { "1".into() };
+        tampered.payload.settled_shares = if settled == "1" {
+            "2".into()
+        } else {
+            "1".into()
+        };
         assert_ne!(tampered.payload.settled_shares, settled, "case {case}");
         assert_eq!(
             tampered.validate(snapshot),
@@ -312,11 +331,9 @@ fn ten_thousand_evidence_envelopes() {
 
         // Tampering with the digest itself fails.
         let mut bad_digest = env.clone();
-        bad_digest.integrity.canonical_payload_hash =
-            format!("0x{}", "0".repeat(64));
+        bad_digest.integrity.canonical_payload_hash = format!("0x{}", "0".repeat(64));
         if bad_digest.integrity.canonical_payload_hash == env.integrity.canonical_payload_hash {
-            bad_digest.integrity.canonical_payload_hash =
-                format!("0x{}1", "0".repeat(63));
+            bad_digest.integrity.canonical_payload_hash = format!("0x{}1", "0".repeat(63));
         }
         assert_eq!(
             bad_digest.validate(snapshot),
@@ -350,7 +367,9 @@ fn rehypothecated_envelopes_never_validate() {
             segregation_status: "SEC_RULE_15C3_3_OMNIBUS".into(),
             currency: "USD".into(),
         };
-        let env = EvidenceEnvelope::seal(header_for(case), payload, case as u64, "sig".into(), 1_000).unwrap();
+        let env =
+            EvidenceEnvelope::seal(header_for(case), payload, case, "sig".into(), 1_000)
+                .unwrap();
         assert_eq!(
             env.validate(1_100),
             Err(PoRError::RehypothecationDetected),
@@ -387,7 +406,10 @@ fn ten_thousand_settlement_windows() {
             TransitState::ChronologyViolation => unreachable!("snapshot >= executed"),
         }
     }
-    assert!(in_window > 0 && expired > 0, "generator must cover both states");
+    assert!(
+        in_window > 0 && expired > 0,
+        "generator must cover both states"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -408,7 +430,10 @@ fn canonicalization_is_deterministic_and_order_free() {
             r#"{{"gamma":["s",true,false],"beta":{{"x":null,"nested":{b}}},"alpha":{a}}}"#
         ))
         .unwrap();
-        assert_eq!(canonicalize(&variant_a).unwrap(), canonicalize(&variant_b).unwrap());
+        assert_eq!(
+            canonicalize(&variant_a).unwrap(),
+            canonicalize(&variant_b).unwrap()
+        );
     }
 }
 
@@ -435,8 +460,10 @@ fn digest_binding_binds_sequence_and_snapshot() {
         segregation_status: "SEC_RULE_15C3_3_OMNIBUS".into(),
         currency: "USD".into(),
     };
-    let env_a = EvidenceEnvelope::seal(header_for(1), payload.clone(), 1, "sig".into(), 1_000).unwrap();
-    let env_b = EvidenceEnvelope::seal(header_for(1), payload.clone(), 2, "sig".into(), 1_000).unwrap();
+    let env_a =
+        EvidenceEnvelope::seal(header_for(1), payload.clone(), 1, "sig".into(), 1_000).unwrap();
+    let env_b =
+        EvidenceEnvelope::seal(header_for(1), payload.clone(), 2, "sig".into(), 1_000).unwrap();
     // Different sequence numbers must bind to different digests via the
     // canonical source message.
     assert_ne!(
@@ -445,12 +472,18 @@ fn digest_binding_binds_sequence_and_snapshot() {
     );
     // Digest is stable for identical envelopes.
     let env_c = EvidenceEnvelope::seal(header_for(1), payload, 1, "sig".into(), 1_000).unwrap();
-    assert_eq!(env_a.integrity.canonical_payload_hash, env_c.integrity.canonical_payload_hash);
+    assert_eq!(
+        env_a.integrity.canonical_payload_hash,
+        env_c.integrity.canonical_payload_hash
+    );
     // And equals RFC 8785 + SHA-256 of the payload object.
     let payload_value = serde_json::to_value(&env_a.payload).unwrap();
     assert_eq!(
         env_a.integrity.canonical_payload_hash,
-        format!("0x{}", sha256_hex(canonicalize(&payload_value).unwrap().as_bytes()))
+        format!(
+            "0x{}",
+            sha256_hex(canonicalize(&payload_value).unwrap().as_bytes())
+        )
     );
 }
 
@@ -462,12 +495,15 @@ fn u256_reference_vectors() {
     // (2^128 - 1) + (2^128 - 1) = 2^129 - 2 < 2^256.
     let sum = a.checked_add(&b).unwrap();
     assert_eq!(sum.low_u128(), u128::MAX - 1); // low 128 bits of 2^129-2
-    // Division exactness: MAX*MAX / MAX == MAX is unreachable (mul overflows),
-    // but MAX * 2^128 / 2^128 == MAX is representable.
+                                               // Division exactness: MAX*MAX / MAX == MAX is unreachable (mul overflows),
+                                               // but MAX * 2^128 / 2^128 == MAX is representable.
     let shifted = U256::from_u128(u128::MAX)
         .checked_mul(&U256::from_u128(1u128 << 64))
         .unwrap();
-    assert_eq!(shifted.checked_div(&U256::from_u128(1u128 << 64)).unwrap(), a);
+    assert_eq!(
+        shifted.checked_div(&U256::from_u128(1u128 << 64)).unwrap(),
+        a
+    );
     // Ordinal comparisons across limb boundaries.
     assert!(U256::from_u128(1u128 << 127) > U256::from_u128((1u128 << 127) - 1));
     assert!(U256::from_u64(0) < U256::from_u64(1));

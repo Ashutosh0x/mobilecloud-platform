@@ -71,9 +71,8 @@ pub fn evaluate_trade(
     // Widen to u128 before multiplying: equity is denominated in micro-USDC, so
     // a naive u64 multiply by the bps constant overflows above ~$73.8M and
     // panics (debug) or wraps to a near-zero cap (release).
-    let allowed =
-        (u128::from(portfolio_equity_micro_usdc) * u128::from(MAX_POSITION_EQUITY_BPS) / 10_000)
-            as u64;
+    let allowed = (u128::from(portfolio_equity_micro_usdc) * u128::from(MAX_POSITION_EQUITY_BPS)
+        / 10_000) as u64;
     if requested_size_micro_usdc > allowed {
         violations.push(RiskViolation::PositionCapExceeded {
             requested_micro_usdc: requested_size_micro_usdc,
@@ -116,14 +115,7 @@ mod tests {
     #[test]
     fn compliant_trade_is_permitted() {
         // 2% of equity ($1,000) with full buffer and tight slippage.
-        let decision = evaluate_trade(
-            1_000 * 1_000_000,
-            EQUITY,
-            0,
-            5_000 * 1_000_000,
-            9,
-            true,
-        );
+        let decision = evaluate_trade(1_000 * 1_000_000, EQUITY, 0, 5_000 * 1_000_000, 9, true);
         assert_eq!(decision, RiskDecision::Permit);
     }
 
@@ -153,22 +145,12 @@ mod tests {
             5,
             true,
         );
-        assert!(matches!(
-            decision,
-            RiskDecision::Reject { .. }
-        ));
+        assert!(matches!(decision, RiskDecision::Reject { .. }));
     }
 
     #[test]
     fn wide_slippage_is_rejected() {
-        let decision = evaluate_trade(
-            500 * 1_000_000,
-            EQUITY,
-            0,
-            20_000 * 1_000_000,
-            16,
-            true,
-        );
+        let decision = evaluate_trade(500 * 1_000_000, EQUITY, 0, 20_000 * 1_000_000, 16, true);
         assert!(matches!(
             decision,
             RiskDecision::Reject { violations } if matches!(violations[0], RiskViolation::SlippageExceeded { observed_bps: 16 })
@@ -177,14 +159,7 @@ mod tests {
 
     #[test]
     fn naked_execution_is_always_rejected() {
-        let decision = evaluate_trade(
-            100 * 1_000_000,
-            EQUITY,
-            0,
-            20_000 * 1_000_000,
-            1,
-            false,
-        );
+        let decision = evaluate_trade(100 * 1_000_000, EQUITY, 0, 20_000 * 1_000_000, 1, false);
         assert!(matches!(
             decision,
             RiskDecision::Reject { violations } if violations.contains(&RiskViolation::NakedExecution)

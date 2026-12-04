@@ -278,8 +278,7 @@ fn load_signer_keys() -> Result<Vec<SigningKey>, String> {
         if !path.exists() {
             break;
         }
-        let bytes = std::fs::read(&path)
-            .map_err(|error| format!("{}: {error}", path.display()))?;
+        let bytes = std::fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
         if bytes.len() != 32 {
             return Err(format!(
                 "{}: a signer key must be exactly 32 bytes",

@@ -209,13 +209,16 @@ pub fn port_is_open(port: u16) -> bool {
     }
     let addrs = [SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port)];
     let addrs = if addrs[0].ip().is_ipv4() {
-        vec![addrs[0], SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), port)]
+        vec![
+            addrs[0],
+            SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), port),
+        ]
     } else {
         addrs.to_vec()
     };
-    addrs.iter().any(|addr| {
-        std::net::TcpStream::connect_timeout(addr, Duration::from_millis(400)).is_ok()
-    })
+    addrs
+        .iter()
+        .any(|addr| std::net::TcpStream::connect_timeout(addr, Duration::from_millis(400)).is_ok())
 }
 
 /// `GET /api/v1/preview/ports` — the dev servers the user can preview.
@@ -263,11 +266,7 @@ struct Json2(serde_json::Value);
 
 impl IntoResponse for Json2 {
     fn into_response(self) -> Response {
-        (
-            [(header::CACHE_CONTROL, "no-store")],
-            axum::Json(self.0),
-        )
-            .into_response()
+        ([(header::CACHE_CONTROL, "no-store")], axum::Json(self.0)).into_response()
     }
 }
 
@@ -572,7 +571,10 @@ mod tests {
         let sessions = PreviewSessions::default();
         let token = sessions.issue(3000);
         assert!(sessions.allows(&token, 3000));
-        assert!(!sessions.allows(&token, 5173), "a session must not open another port");
+        assert!(
+            !sessions.allows(&token, 5173),
+            "a session must not open another port"
+        );
         assert!(!sessions.allows("nope", 3000));
     }
 
@@ -592,7 +594,10 @@ mod tests {
     #[test]
     fn upstream_set_cookie_is_not_forwarded() {
         let mut headers = HeaderMap::new();
-        headers.insert(header::SET_COOKIE, HeaderValue::from_static("mc_session=stolen"));
+        headers.insert(
+            header::SET_COOKIE,
+            HeaderValue::from_static("mc_session=stolen"),
+        );
         headers.insert("set-cookie2", HeaderValue::from_static("x=y"));
         headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/html"));
         strip_hop_by_hop(&mut headers);
@@ -604,8 +609,14 @@ mod tests {
     #[test]
     fn cookies_are_read_safely() {
         let mut headers = HeaderMap::new();
-        headers.insert(header::COOKIE, HeaderValue::from_static("a=1; mc_preview=deadbeef; b=2"));
-        assert_eq!(cookie_value(&headers, "mc_preview").as_deref(), Some("deadbeef"));
+        headers.insert(
+            header::COOKIE,
+            HeaderValue::from_static("a=1; mc_preview=deadbeef; b=2"),
+        );
+        assert_eq!(
+            cookie_value(&headers, "mc_preview").as_deref(),
+            Some("deadbeef")
+        );
         assert_eq!(cookie_value(&headers, "missing"), None);
     }
 

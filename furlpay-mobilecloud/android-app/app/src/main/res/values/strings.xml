@@ -9,6 +9,9 @@
     <string name="sync_channel_desc">Live catch-up progress while reconciling missed deltas.</string>
 
     <string name="notif_action_pause">Pause Node</string>
+    <string name="notif_action_stop">Stop Node</string>
     <string name="notif_action_sync_now">Sync Now</string>
     <string name="notif_title">FurlPay MobileCloud Node</string>
+
+    <string name="notification_permission_denied">Notifications are disabled — the edge node status notification cannot be shown, so the OS may pause the node. Enable notifications in Settings to keep it resilient.</string>
 </resources>

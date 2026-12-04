@@ -3,11 +3,16 @@ package com.furlpay.edge.security
 import android.content.Context
 import android.content.pm.PackageManager
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyInfo
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import android.util.Log
+import com.furlpay.edge.net.EdgeEndpoints
+import okhttp3.CertificatePinner
 import okhttp3.OkHttpClient
 import java.math.BigInteger
 import java.net.Socket
+import java.security.KeyFactory
 import java.security.KeyPairGenerator
 import java.security.KeyStore
 import java.security.Principal
@@ -39,6 +44,7 @@ import javax.security.auth.x500.X500Principal
  */
 object MtlsKeyStoreManager {
 
+    private const val TAG = "FurlPayMtls"
     private const val PROVIDER = "AndroidKeyStore"
     const val ALIAS = "furlpay_edge_mtls_ec256"
 
@@ -93,7 +99,51 @@ object MtlsKeyStoreManager {
             generator.initialize(builder.build())
             generator.generateKeyPair()
         }
+
+        // AND-15: the StrongBox -> TEE fallback can silently degrade to a
+        // software key (emulator, mis-configured OEM keystore). Read the
+        // resulting KeyInfo so the hardware-backed guarantee is verified rather
+        // than assumed.
+        verifyHardwareBacking()
     }
+
+    /**
+     * Reads the enrolled key's [KeyInfo] and reports whether it is genuinely
+     * hardware-backed. Returns `true` when the key resides in a StrongBox / TEE
+     * secure element, `false` when it is software-backed or not enrolled.
+     */
+    fun isDeviceKeyHardwareBacked(): Boolean =
+        readKeyInfo()?.isHardwareBacked() ?: false
+
+    private fun verifyHardwareBacking() {
+        val keyInfo = readKeyInfo() ?: return
+        if (keyInfo.isHardwareBacked()) {
+            Log.i(TAG, "Edge identity key is hardware-backed (securityLevel=${keyInfo.securityLevel}).")
+        } else {
+            Log.w(
+                TAG,
+                "Edge identity key is NOT hardware-backed (securityLevel=${keyInfo.securityLevel}); " +
+                    "mTLS identity guarantee is degraded on this device."
+            )
+        }
+    }
+
+    /** Reads the enrolled key's [KeyInfo]; `null` when no key is enrolled. */
+    private fun readKeyInfo(): KeyInfo? {
+        val keyStore = KeyStore.getInstance(PROVIDER).apply { load(null) }
+        val privateKey = keyStore.getKey(ALIAS, null) as? PrivateKey ?: return null
+        return KeyFactory.getInstance(privateKey.algorithm, PROVIDER)
+            .getKeySpec(privateKey, KeyInfo::class.java) as? KeyInfo
+    }
+
+    /**
+     * A key is hardware-backed when it lives in a Trusted Execution Environment
+     * or a StrongBox secure element (`KeyInfo.isInsideSecureHardware` is
+     * deprecated in favour of the explicit `securityLevel`).
+     */
+    private fun KeyInfo.isHardwareBacked(): Boolean =
+        securityLevel == KeyProperties.SECURITY_LEVEL_STRONGBOX ||
+            securityLevel == KeyProperties.SECURITY_LEVEL_TRUSTED_ENVIRONMENT
 
     fun isStrongBoxAvailable(context: Context): Boolean =
         context.packageManager.hasSystemFeature(PackageManager.FEATURE_STRONGBOX_KEYSTORE)
@@ -228,10 +278,41 @@ object MtlsKeyStoreManager {
 
         return OkHttpClient.Builder()
             .sslSocketFactory(sslContext.socketFactory, trustManager)
+            // AND-02: fail-closed SPKI pinning so a rogue or MDM-provisioned CA
+            // cannot transparently terminate and re-sign the mTLS tunnel.
+            .certificatePinner(buildCertificatePinner())
             .pingInterval(25, TimeUnit.SECONDS)
             .connectTimeout(10, TimeUnit.SECONDS)
-            // Persistent WebSocket streams must not time out on idle reads.
+            // Persistent WebSocket streams must not time out on idle reads;
+            // one-shot HTTP calls use [buildMtlsHttpClient] with bounded timeouts.
             .readTimeout(0, TimeUnit.MILLISECONDS)
             .build()
+    }
+
+    /**
+     * AND-09: a request/response client derived from the pinned mTLS WebSocket
+     * client, with bounded read/write/call timeouts so a stalled server cannot
+     * tie up a heartbeat thread indefinitely. The WebSocket client keeps
+     * `readTimeout(0)` because long-lived streams must not be torn down.
+     */
+    fun buildMtlsHttpClient(webSocketClient: OkHttpClient): OkHttpClient =
+        webSocketClient.newBuilder()
+            .readTimeout(30, TimeUnit.SECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS)
+            .callTimeout(30, TimeUnit.SECONDS)
+            .build()
+
+    /**
+     * Builds the SPKI pinner from [EdgeEndpoints]. OkHttp fails the handshake
+     * when none of the configured pins match, so pinning is fail-closed.
+     */
+    private fun buildCertificatePinner(): CertificatePinner {
+        val builder = CertificatePinner.Builder()
+        for (host in EdgeEndpoints.pinnedHosts) {
+            for (pin in EdgeEndpoints.certificatePins) {
+                builder.add(host, pin)
+            }
+        }
+        return builder.build()
     }
 }

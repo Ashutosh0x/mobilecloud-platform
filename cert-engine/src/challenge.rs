@@ -15,7 +15,9 @@ use serde_json::json;
 
 use mc_dns_authority::wire::canonical_name;
 
-use crate::acme::{dns01_record_name, http01_path, AcmeAccountKey, ACME_CHALLENGE_LABEL, CHALLENGE_TTL};
+use crate::acme::{
+    dns01_record_name, http01_path, AcmeAccountKey, ACME_CHALLENGE_LABEL, CHALLENGE_TTL,
+};
 use crate::config::registrable_zone;
 use crate::error::CertError;
 
@@ -72,7 +74,9 @@ impl Challenge {
         // the one failure this derivation exists to prevent.
         let zone = registrable_zone(&identifier);
         if zone.is_empty() {
-            return Err(CertError::Acme(format!("cannot derive a zone for '{identifier}'")));
+            return Err(CertError::Acme(format!(
+                "cannot derive a zone for '{identifier}'"
+            )));
         }
         let fqdn = dns01_record_name(&identifier);
         let relative_name = relative_to(&fqdn, &zone);
@@ -113,8 +117,7 @@ impl Challenge {
 
 /// `_acme-challenge.www.furlpay.com` minus `furlpay.com` is `_acme-challenge.www`.
 fn relative_to(fqdn: &str, zone: &str) -> String {
-    fqdn
-        .strip_suffix(&format!(".{zone}"))
+    fqdn.strip_suffix(&format!(".{zone}"))
         .unwrap_or(fqdn)
         .to_string()
 }
@@ -168,7 +171,13 @@ impl MemoryPublisher {
 
     /// How many DNS records are currently live.
     pub fn live_dns_records(&self) -> usize {
-        self.inner.lock().expect("publisher lock").dns.values().map(Vec::len).sum()
+        self.inner
+            .lock()
+            .expect("publisher lock")
+            .dns
+            .values()
+            .map(Vec::len)
+            .sum()
     }
 }
 
@@ -178,11 +187,14 @@ impl ChallengePublisher for MemoryPublisher {
         let mut inner = self.inner.lock().expect("publisher lock");
         match challenge.kind {
             ChallengeType::Dns01 => {
-                let value = challenge
-                    .txt_value
-                    .clone()
-                    .ok_or_else(|| CertError::Publisher("dns-01 challenge has no TXT value".into()))?;
-                inner.dns.entry(challenge.fqdn.clone()).or_default().push(value);
+                let value = challenge.txt_value.clone().ok_or_else(|| {
+                    CertError::Publisher("dns-01 challenge has no TXT value".into())
+                })?;
+                inner
+                    .dns
+                    .entry(challenge.fqdn.clone())
+                    .or_default()
+                    .push(value);
             }
             ChallengeType::Http01 => {
                 let body = challenge
@@ -235,7 +247,12 @@ impl ChallengeVerifier for MemoryPublisher {
     }
 
     async fn lookup_http01(&self, token: &str) -> Option<String> {
-        self.inner.lock().expect("publisher lock").http.get(token).cloned()
+        self.inner
+            .lock()
+            .expect("publisher lock")
+            .http
+            .get(token)
+            .cloned()
     }
 }
 
@@ -320,7 +337,10 @@ impl ChallengePublisher for SovereignDnsPublisher {
             .await
             .map_err(|error| CertError::DnsApi(error.to_string()))?;
         if !response.status().is_success() {
-            return Err(CertError::DnsApi(format!("list for cleanup failed: {}", response.status())));
+            return Err(CertError::DnsApi(format!(
+                "list for cleanup failed: {}",
+                response.status()
+            )));
         }
         let records: Vec<serde_json::Value> = response
             .json()
@@ -329,7 +349,8 @@ impl ChallengePublisher for SovereignDnsPublisher {
 
         let mut last_error = None;
         for record in records {
-            let matches = record.get("name").and_then(|v| v.as_str()) == Some(challenge.relative_name.as_str())
+            let matches = record.get("name").and_then(|v| v.as_str())
+                == Some(challenge.relative_name.as_str())
                 && record.get("type").and_then(|v| v.as_str()) == Some("TXT")
                 && record.get("value").and_then(|v| v.as_str()) == Some(value.as_str());
             let Some(id) = record.get("id").and_then(|v| v.as_u64()) else {
@@ -344,7 +365,10 @@ impl ChallengePublisher for SovereignDnsPublisher {
                 .await
                 .map_err(|error| CertError::DnsApi(error.to_string()))?;
             if !delete.status().is_success() {
-                last_error = Some(CertError::DnsApi(format!("delete {id} failed: {}", delete.status())));
+                last_error = Some(CertError::DnsApi(format!(
+                    "delete {id} failed: {}",
+                    delete.status()
+                )));
             }
         }
         match last_error {
@@ -356,7 +380,8 @@ impl ChallengePublisher for SovereignDnsPublisher {
 
 /// Whether a challenge's owner name is the ACME challenge label.
 pub fn is_challenge_name(relative_name: &str) -> bool {
-    relative_name == ACME_CHALLENGE_LABEL || relative_name.starts_with(&format!("{ACME_CHALLENGE_LABEL}."))
+    relative_name == ACME_CHALLENGE_LABEL
+        || relative_name.starts_with(&format!("{ACME_CHALLENGE_LABEL}."))
 }
 
 #[cfg(test)]
@@ -391,8 +416,14 @@ mod tests {
     #[test]
     fn http01_carries_the_key_authorization_as_its_body() {
         let challenge = Challenge::http01("furlpay.com", "tok", &key()).expect("challenge");
-        assert_eq!(challenge.http_path.as_deref(), Some("/.well-known/acme-challenge/tok"));
-        assert_eq!(challenge.http_body.as_deref(), Some(challenge.key_authorization.as_str()));
+        assert_eq!(
+            challenge.http_path.as_deref(),
+            Some("/.well-known/acme-challenge/tok")
+        );
+        assert_eq!(
+            challenge.http_body.as_deref(),
+            Some(challenge.key_authorization.as_str())
+        );
         assert!(challenge.txt_value.is_none());
     }
 

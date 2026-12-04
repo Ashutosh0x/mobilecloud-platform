@@ -75,10 +75,22 @@ pub enum RData {
     Aaaa(Ipv6Addr),
     /// CNAME, NS and PTR all carry a single domain name.
     Name(String),
-    Mx { preference: u16, exchange: String },
+    Mx {
+        preference: u16,
+        exchange: String,
+    },
     Txt(Vec<String>),
-    Srv { priority: u16, weight: u16, port: u16, target: String },
-    Caa { flags: u8, tag: String, value: String },
+    Srv {
+        priority: u16,
+        weight: u16,
+        port: u16,
+        target: String,
+    },
+    Caa {
+        flags: u8,
+        tag: String,
+        value: String,
+    },
     Soa {
         mname: String,
         rname: String,
@@ -113,20 +125,30 @@ impl RData {
             RData::A(ip) => out.extend_from_slice(&ip.octets()),
             RData::Aaaa(ip) => out.extend_from_slice(&ip.octets()),
             RData::Name(name) => write_name_uncompressed(name, out)?,
-            RData::Mx { preference, exchange } => {
+            RData::Mx {
+                preference,
+                exchange,
+            } => {
                 out.extend_from_slice(&preference.to_be_bytes());
                 write_name_uncompressed(exchange, out)?;
             }
             RData::Txt(parts) => {
                 for part in parts {
                     if part.len() > 255 {
-                        return Err(WireError::Invalid("TXT character-string exceeds 255 octets"));
+                        return Err(WireError::Invalid(
+                            "TXT character-string exceeds 255 octets",
+                        ));
                     }
                     out.push(part.len() as u8);
                     out.extend_from_slice(part.as_bytes());
                 }
             }
-            RData::Srv { priority, weight, port, target } => {
+            RData::Srv {
+                priority,
+                weight,
+                port,
+                target,
+            } => {
                 out.extend_from_slice(&priority.to_be_bytes());
                 out.extend_from_slice(&weight.to_be_bytes());
                 out.extend_from_slice(&port.to_be_bytes());
@@ -141,7 +163,15 @@ impl RData {
                 out.extend_from_slice(tag.as_bytes());
                 out.extend_from_slice(value.as_bytes());
             }
-            RData::Soa { mname, rname, serial, refresh, retry, expire, minimum } => {
+            RData::Soa {
+                mname,
+                rname,
+                serial,
+                refresh,
+                retry,
+                expire,
+                minimum,
+            } => {
                 write_name_uncompressed(mname, out)?;
                 write_name_uncompressed(rname, out)?;
                 out.extend_from_slice(&serial.to_be_bytes());
@@ -186,7 +216,10 @@ impl RData {
                 }
                 let preference = u16::from_be_bytes([body[0], body[1]]);
                 let (exchange, _) = read_name(buf, start + 2)?;
-                Ok(RData::Mx { preference, exchange })
+                Ok(RData::Mx {
+                    preference,
+                    exchange,
+                })
             }
             TYPE_TXT => {
                 let mut parts = Vec::new();
@@ -210,7 +243,12 @@ impl RData {
                 let weight = u16::from_be_bytes([body[2], body[3]]);
                 let port = u16::from_be_bytes([body[4], body[5]]);
                 let (target, _) = read_name(buf, start + 6)?;
-                Ok(RData::Srv { priority, weight, port, target })
+                Ok(RData::Srv {
+                    priority,
+                    weight,
+                    port,
+                    target,
+                })
             }
             TYPE_CAA => {
                 if body.len() < 2 {
@@ -254,7 +292,11 @@ fn name_wire_len(name: &str) -> usize {
     if canonical.is_empty() {
         return 1;
     }
-    canonical.split('.').map(|label| 1 + label.len()).sum::<usize>() + 1
+    canonical
+        .split('.')
+        .map(|label| 1 + label.len())
+        .sum::<usize>()
+        + 1
 }
 
 fn write_name_uncompressed(name: &str, out: &mut Vec<u8>) -> Result<(), WireError> {
@@ -387,7 +429,11 @@ pub struct Question {
 
 impl Question {
     pub fn new(name: &str, qtype: u16) -> Self {
-        Self { name: canonical_name(name), qtype, qclass: CLASS_IN }
+        Self {
+            name: canonical_name(name),
+            qtype,
+            qclass: CLASS_IN,
+        }
     }
 }
 
@@ -469,7 +515,11 @@ impl Message {
             let qtype = read_u16(buf, pos)?;
             let qclass = read_u16(buf, pos + 2)?;
             pos += 4;
-            questions.push(Question { name, qtype, qclass });
+            questions.push(Question {
+                name,
+                qtype,
+                qclass,
+            });
         }
 
         let parse_rrs = |count: usize, pos: &mut usize| -> Result<Vec<ResourceRecord>, WireError> {
@@ -487,7 +537,13 @@ impl Message {
                 }
                 let rdata = RData::parse(rtype, buf, rdata_start, rdlen)?;
                 *pos = rdata_start + rdlen;
-                out.push(ResourceRecord { name, rtype, class, ttl, rdata });
+                out.push(ResourceRecord {
+                    name,
+                    rtype,
+                    class,
+                    ttl,
+                    rdata,
+                });
             }
             Ok(out)
         };
@@ -496,7 +552,13 @@ impl Message {
         let authorities = parse_rrs(nscount, &mut pos)?;
         let additionals = parse_rrs(arcount, &mut pos)?;
 
-        Ok(Message { header, questions, answers, authorities, additionals })
+        Ok(Message {
+            header,
+            questions,
+            answers,
+            authorities,
+            additionals,
+        })
     }
 
     /// Serialise the message, compressing owner names.
@@ -625,26 +687,46 @@ mod tests {
         message.header.set_response();
         message.header.set_authoritative();
         message.questions.push(Question::new("furlpay.com", TYPE_A));
-        message.answers.push(rr("furlpay.com", RData::A("203.0.113.10".parse().unwrap())));
         message
             .answers
-            .push(rr("furlpay.com", RData::Aaaa("2001:db8::1".parse().unwrap())));
-        message.answers.push(rr("www.furlpay.com", RData::Name("furlpay.com".into())));
+            .push(rr("furlpay.com", RData::A("203.0.113.10".parse().unwrap())));
+        message.answers.push(rr(
+            "furlpay.com",
+            RData::Aaaa("2001:db8::1".parse().unwrap()),
+        ));
         message
             .answers
-            .push(rr("furlpay.com", RData::Mx { preference: 10, exchange: "mail.furlpay.com".into() }));
-        message.answers.push(rr("furlpay.com", RData::Txt(vec!["v=spf1 ~all".into()])));
+            .push(rr("www.furlpay.com", RData::Name("furlpay.com".into())));
+        message.answers.push(rr(
+            "furlpay.com",
+            RData::Mx {
+                preference: 10,
+                exchange: "mail.furlpay.com".into(),
+            },
+        ));
+        message
+            .answers
+            .push(rr("furlpay.com", RData::Txt(vec!["v=spf1 ~all".into()])));
         message.answers.push(rr(
             "_acme-challenge.furlpay.com",
             RData::Txt(vec!["token-value".into()]),
         ));
         message.answers.push(rr(
             "furlpay.com",
-            RData::Caa { flags: 0, tag: "issue".into(), value: "letsencrypt.org".into() },
+            RData::Caa {
+                flags: 0,
+                tag: "issue".into(),
+                value: "letsencrypt.org".into(),
+            },
         ));
         message.answers.push(rr(
             "_sip._tcp.furlpay.com",
-            RData::Srv { priority: 0, weight: 5, port: 5060, target: "sip.furlpay.com".into() },
+            RData::Srv {
+                priority: 0,
+                weight: 5,
+                port: 5060,
+                target: "sip.furlpay.com".into(),
+            },
         ));
         message.authorities.push(rr(
             "furlpay.com",
@@ -670,8 +752,12 @@ mod tests {
     fn compresses_repeated_owner_names() {
         let mut message = Message::new(1);
         message.questions.push(Question::new("furlpay.com", TYPE_A));
-        message.answers.push(rr("furlpay.com", RData::A("203.0.113.10".parse().unwrap())));
-        message.answers.push(rr("furlpay.com", RData::A("203.0.113.11".parse().unwrap())));
+        message
+            .answers
+            .push(rr("furlpay.com", RData::A("203.0.113.10".parse().unwrap())));
+        message
+            .answers
+            .push(rr("furlpay.com", RData::A("203.0.113.11".parse().unwrap())));
         let bytes = message.encode().expect("encode");
         // Header (12) + question (17) puts the first answer owner at 29, where
         // the name is already known and is therefore written as a pointer.
@@ -697,7 +783,9 @@ mod tests {
     fn rejects_label_over_63_octets() {
         let long = "a".repeat(64);
         let mut message = Message::new(1);
-        message.questions.push(Question::new(&format!("{long}.com"), TYPE_A));
+        message
+            .questions
+            .push(Question::new(&format!("{long}.com"), TYPE_A));
         assert_eq!(message.encode().unwrap_err(), WireError::LabelTooLong);
     }
 }

@@ -31,10 +31,21 @@ const BLOCKED_V4 = [
 ] as const;
 
 function isPrivateHost(hostname: string, allowLoopback: boolean): boolean {
-  const host = hostname.toLowerCase();
-  if (host === "localhost" || host.endsWith(".localhost") || host === "[::1]" || host === "::1") return !allowLoopback;
+  let host = hostname.toLowerCase();
+  if (host.startsWith("[") && host.endsWith("]")) host = host.slice(1, -1);
+  if (host === "localhost" || host.endsWith(".localhost") || host === "::1" || host === "::") return !allowLoopback;
   if (host.endsWith(".internal") || host.endsWith(".local") || host === "metadata.google.internal") return true;
-  if (/^\[?f[cd][0-9a-f]{2}:/i.test(host) || /^\[?fe[89ab][0-9a-f]:/i.test(host)) return true;
+  if (/^\d+$/.test(host) || /^0x[0-9a-f]+$/i.test(host)) return true;
+  if (host.startsWith("::ffff:")) {
+    host = host.slice("::ffff:".length);
+    if (host.includes(":") && /^[0-9a-f]{1,4}:[0-9a-f]{1,4}$/.test(host)) {
+      const [h, l] = host.split(":").map((p) => Number.parseInt(p, 16));
+      host = `${(h >> 8) & 0xff}.${h & 0xff}.${(l >> 8) & 0xff}.${l & 0xff}`;
+    }
+  }
+  if (/^f[cd][0-9a-f]{2}:/i.test(host) || /^fe[89ab][0-9a-f]:/i.test(host) || /^2002:/i.test(host) || /^64:ff9b:/i.test(host)) return true;
+  if (/^(22[4-9]|23\d|24\d|25[0-5])\./.test(host)) return true;
+  if (/^192\.0\.(0|2)\.|^198\.(1[89]|51\.100)\.|^203\.0\.113\./.test(host)) return true;
   for (const [pattern, kind] of BLOCKED_V4) {
     if (pattern.test(host)) return !(allowLoopback && kind === "loopback");
   }

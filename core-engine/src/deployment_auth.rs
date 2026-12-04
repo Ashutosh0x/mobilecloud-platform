@@ -46,9 +46,10 @@ pub fn project_tokens() -> Vec<(String, String)> {
         .collect()
 }
 
-/// The project the request names, resolved from the `Host` header.
+/// The project the request names, resolved from the `Host` header (ignoring any `:port`).
 fn project_for_host(state: &AppState, host: Option<&str>) -> Option<String> {
-    let host = host?.to_ascii_lowercase();
+    let authority = host?.trim().parse::<axum::http::uri::Authority>().ok()?;
+    let host = authority.host().to_ascii_lowercase();
     state.projects.iter().find_map(|(name, config)| {
         config
             .host
@@ -83,30 +84,13 @@ pub async fn deployment_auth(
         return (StatusCode::NOT_FOUND, "unknown deployment host").into_response();
     };
 
-    // The shield: blocklist, per-IP rate limit, WAF. The public face of a
-    // project gets the same protection as the operator API. The WAF reads the
-    // body as well as the head; the deployment listener serves static
-    // artifacts, so a body larger than the limit is not legitimate traffic.
+    // 1. Run head-only shield inspection first (blocklist, per-IP rate limit, path/header WAF)
+    // without allocating any body buffer.
     let peer = parts
         .extensions
         .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
         .map(|info| info.0);
-    let body_bytes = match axum::body::to_bytes(body, crate::DEPLOYMENT_BODY_LIMIT).await {
-        Ok(bytes) => bytes,
-        Err(_) => {
-            return (
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "request body is too large",
-            )
-                .into_response();
-        }
-    };
-    match mobilecloud_shield::middleware::evaluate(
-        &parts,
-        peer,
-        crate::shield_state(),
-        Some(&body_bytes),
-    ) {
+    match mobilecloud_shield::middleware::evaluate(&parts, peer, crate::shield_state(), None) {
         crate::ShieldVerdict::Allow => {}
         crate::ShieldVerdict::Blocked { reason } => {
             tracing::warn!(%reason, "shield: blocked by the blocklist");
@@ -116,7 +100,9 @@ pub async fn deployment_auth(
             tracing::warn!(retry_after_secs, "shield: rate limit exceeded");
             let mut response = (StatusCode::TOO_MANY_REQUESTS, "too many requests").into_response();
             if let Ok(value) = axum::http::HeaderValue::from_str(&retry_after_secs.to_string()) {
-                response.headers_mut().insert(axum::http::header::RETRY_AFTER, value);
+                response
+                    .headers_mut()
+                    .insert(axum::http::header::RETRY_AFTER, value);
             }
             return response;
         }
@@ -133,14 +119,16 @@ pub async fn deployment_auth(
         }
     }
 
-        let tokens = project_tokens();
+    // 2. Authenticate BEFORE reading the request body so unauthenticated callers
+    // cannot force 1 MiB body allocations.
+    let tokens = project_tokens();
     let project_token = tokens
         .iter()
         .find(|(name, _)| name.eq_ignore_ascii_case(&project))
         .map(|(_, token)| token.as_bytes());
     let shared_host = state.projects.len() > 1;
 
-    let credential = bearer(headers);
+    let credential = bearer(&parts.headers);
     // A single-project engine is public only when the operator opts in.
     // The default is a credential, including the one-project case.
     let public_single = !shared_host
@@ -159,6 +147,46 @@ pub async fn deployment_auth(
             "a deployment credential is required for this project",
         )
             .into_response();
+    }
+
+    // 3. Only now buffer the bounded body and run WAF body inspection.
+    let body_bytes = match axum::body::to_bytes(body, crate::DEPLOYMENT_BODY_LIMIT).await {
+        Ok(bytes) => bytes,
+        Err(_) => {
+            return (StatusCode::PAYLOAD_TOO_LARGE, "request body is too large").into_response();
+        }
+    };
+    match mobilecloud_shield::middleware::evaluate_body(
+        &parts,
+        &body_bytes,
+        crate::shield_state(),
+    ) {
+        crate::ShieldVerdict::Allow => {}
+        crate::ShieldVerdict::WafBlocked {
+            rule_id,
+            description,
+        } => {
+            tracing::warn!(%rule_id, %description, "shield: blocked by the WAF (body)");
+            return (
+                StatusCode::FORBIDDEN,
+                "blocked by the web application firewall",
+            )
+                .into_response();
+        }
+        crate::ShieldVerdict::Blocked { reason } => {
+            tracing::warn!(%reason, "shield: blocked by the blocklist");
+            return (StatusCode::FORBIDDEN, "blocked").into_response();
+        }
+        crate::ShieldVerdict::RateLimited { retry_after_secs } => {
+            tracing::warn!(retry_after_secs, "shield: rate limit exceeded");
+            let mut response = (StatusCode::TOO_MANY_REQUESTS, "too many requests").into_response();
+            if let Ok(value) = axum::http::HeaderValue::from_str(&retry_after_secs.to_string()) {
+                response
+                    .headers_mut()
+                    .insert(axum::http::header::RETRY_AFTER, value);
+            }
+            return response;
+        }
     }
 
     let mut response = next

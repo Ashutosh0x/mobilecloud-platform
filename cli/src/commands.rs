@@ -38,7 +38,11 @@ impl Session {
             Some(server) => server.to_string(),
             None => credentials.require(&name)?.server.clone(),
         };
-        Ok(Self { api: Api::connect(&server)?, credentials, name })
+        Ok(Self {
+            api: Api::connect(&server)?,
+            credentials,
+            name,
+        })
     }
 
     pub fn profile(&self) -> Result<&Profile> {
@@ -96,7 +100,8 @@ impl Session {
                 }),
             )
             .map_err(anyhow::Error::from)?;
-        let tokens: Tokens = serde_json::from_value(response).context("the refresh response was incomplete")?;
+        let tokens: Tokens =
+            serde_json::from_value(response).context("the refresh response was incomplete")?;
         let now = now_ms();
         {
             let profile = self.credentials.require_mut(&self.name)?;
@@ -131,14 +136,25 @@ pub fn whoami(session: &mut Session, json_output: bool) -> Result<()> {
 
     let stored = session.profile()?.clone();
     let scope = string_or(&token, "scope", &stored.scope);
-    let expires_at = token.get("expires_at").and_then(Value::as_u64).unwrap_or(stored.token_expires_at);
-    println!("Account:  {} ({})", string_or(&user, "email", &stored.email), string_or(&user, "name", &stored.name));
+    let expires_at = token
+        .get("expires_at")
+        .and_then(Value::as_u64)
+        .unwrap_or(stored.token_expires_at);
+    println!(
+        "Account:  {} ({})",
+        string_or(&user, "email", &stored.email),
+        string_or(&user, "name", &stored.name)
+    );
     println!("User ID:  {}", string_or(&user, "id", &stored.user_id));
     println!("Role:     {}", string_or(&user, "role", &stored.role));
     println!("Plan:     {}", string_or(&user, "plan", &stored.plan));
     println!("Server:   {}", session.api.origin());
     println!("Client:   {scope} · CLI ({})", stored.client_type);
-    println!("Session:  {} (expires {})", remaining(expires_at, now_ms()), crate::format::utc(expires_at));
+    println!(
+        "Session:  {} (expires {})",
+        remaining(expires_at, now_ms()),
+        crate::format::utc(expires_at)
+    );
     println!("Token:    {}", stored.masked_token());
     Ok(())
 }
@@ -147,7 +163,10 @@ pub fn devices(session: &mut Session, json_output: bool, include_revoked: bool) 
     let value = session.get("devices")?;
     let devices = filter_devices(array(value.get("devices")), include_revoked);
     if json_output {
-        println!("{}", serde_json::to_string_pretty(&json!({ "devices": devices }))?);
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&json!({ "devices": devices }))?
+        );
         return Ok(());
     }
     if devices.is_empty() {
@@ -155,7 +174,15 @@ pub fn devices(session: &mut Session, json_output: bool, include_revoked: bool) 
         return Ok(());
     }
     let now = now_ms();
-    let mut table = Table::new(&["DEVICE ID", "NAME", "PLATFORM", "METHOD", "LINKED", "LAST ACTIVE", "STATUS"]);
+    let mut table = Table::new(&[
+        "DEVICE ID",
+        "NAME",
+        "PLATFORM",
+        "METHOD",
+        "LINKED",
+        "LAST ACTIVE",
+        "STATUS",
+    ]);
     for device in &devices {
         table.push(vec![
             truncate(&text(device, "id"), 12),
@@ -164,7 +191,11 @@ pub fn devices(session: &mut Session, json_output: bool, include_revoked: bool) 
             text(device, "method"),
             relative(number(device, "pairedAt"), now),
             relative(number(device, "lastActive"), now),
-            if flag(device, "revoked") { "revoked".to_string() } else { "active".to_string() },
+            if flag(device, "revoked") {
+                "revoked".to_string()
+            } else {
+                "active".to_string()
+            },
         ]);
     }
     print!("{}", table.render());
@@ -175,7 +206,10 @@ pub fn sessions(session: &mut Session, json_output: bool) -> Result<()> {
     let value = session.get("auth/sessions")?;
     let sessions = array(value.get("sessions"));
     if json_output {
-        println!("{}", serde_json::to_string_pretty(&json!({ "sessions": sessions }))?);
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&json!({ "sessions": sessions }))?
+        );
         return Ok(());
     }
     if sessions.is_empty() {
@@ -183,11 +217,23 @@ pub fn sessions(session: &mut Session, json_output: bool) -> Result<()> {
         return Ok(());
     }
     let now = now_ms();
-    let mut table = Table::new(&["SESSION ID", "KIND", "CLIENT", "DEVICE", "CREATED", "EXPIRES", "CURRENT"]);
+    let mut table = Table::new(&[
+        "SESSION ID",
+        "KIND",
+        "CLIENT",
+        "DEVICE",
+        "CREATED",
+        "EXPIRES",
+        "CURRENT",
+    ]);
     for entry in &sessions {
         let device = {
             let id = text(entry, "deviceId");
-            if id.is_empty() { truncate(&text(entry, "userAgent"), 28) } else { truncate(&id, 12) }
+            if id.is_empty() {
+                truncate(&text(entry, "userAgent"), 28)
+            } else {
+                truncate(&id, 12)
+            }
         };
         table.push(vec![
             truncate(&text(entry, "id"), 12),
@@ -196,7 +242,11 @@ pub fn sessions(session: &mut Session, json_output: bool) -> Result<()> {
             device,
             relative(number(entry, "createdAt"), now),
             remaining(number(entry, "expiresAt"), now),
-            if flag(entry, "current") { "yes".to_string() } else { String::new() },
+            if flag(entry, "current") {
+                "yes".to_string()
+            } else {
+                String::new()
+            },
         ]);
     }
     print!("{}", table.render());
@@ -211,7 +261,9 @@ pub fn revoke_device(session: &mut Session, id: &str, assume_yes: bool) -> Resul
     let name = text(device, "name");
     let platform = text(device, "platform");
     let linked = relative(number(device, "pairedAt"), now_ms());
-    let prompt = format!("Revoke \"{name}\" ({platform}, linked {linked})?\nThis ends every session on this device.");
+    let prompt = format!(
+        "Revoke \"{name}\" ({platform}, linked {linked})?\nThis ends every session on this device."
+    );
     if !confirm(&prompt, assume_yes)? {
         println!("Cancelled.");
         return Ok(());
@@ -289,8 +341,14 @@ fn matching(entries: &[Value], needle: &str, kind: &str) -> Result<Vec<Value>> {
         0 => bail!("No {kind} matches `{needle}`."),
         1 => Ok(matched),
         _ => {
-            let candidates: Vec<String> = matched.iter().map(|entry| truncate(&text(entry, "id"), 12)).collect();
-            bail!("`{needle}` matches more than one {kind}: {}", candidates.join(", "));
+            let candidates: Vec<String> = matched
+                .iter()
+                .map(|entry| truncate(&text(entry, "id"), 12))
+                .collect();
+            bail!(
+                "`{needle}` matches more than one {kind}: {}",
+                candidates.join(", ")
+            );
         }
     }
 }
@@ -305,11 +363,18 @@ fn confirm(prompt: &str, assume_yes: bool) -> Result<bool> {
     io::stdout().flush()?;
     let mut line = String::new();
     io::stdin().read_line(&mut line)?;
-    Ok(matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes"))
+    Ok(matches!(
+        line.trim().to_ascii_lowercase().as_str(),
+        "y" | "yes"
+    ))
 }
 
 fn text(value: &Value, key: &str) -> String {
-    value.get(key).and_then(Value::as_str).unwrap_or_default().to_string()
+    value
+        .get(key)
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string()
 }
 
 fn string_or(value: &Value, key: &str, fallback: &str) -> String {

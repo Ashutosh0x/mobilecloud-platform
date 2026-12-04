@@ -10,6 +10,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import com.mobilecloud.security.SecureVault
 import com.mobilecloud.ui.MainActivity
 
 /**
@@ -58,6 +59,7 @@ object AuthRequestNotifier {
             notificationId(request.challengeId),
             Intent(context, MainActivity::class.java)
                 .setAction(AuthRequestIntent.ACTION)
+                .putExtra(AuthRequestIntent.EXTRA_CHALLENGE_ID, request.challengeId)
                 .putExtra(AuthRequestIntent.EXTRA_CHALLENGE, request.challenge)
                 .putExtra(AuthRequestIntent.EXTRA_CHALLENGE_CODE, request.verificationCode)
                 .putExtra(AuthRequestIntent.EXTRA_BROWSER, request.browser)
@@ -119,6 +121,7 @@ object AuthRequestIntent {
     /** The action a PendingIntent or deep link uses to request approval routing. */
     const val ACTION = "com.mobilecloud.AUTH_APPROVAL"
 
+    internal const val EXTRA_CHALLENGE_ID = "challenge_id"
     internal const val EXTRA_CHALLENGE = "challenge"
     internal const val EXTRA_CHALLENGE_CODE = "challenge_code"
     internal const val EXTRA_BROWSER = "browser"
@@ -126,20 +129,20 @@ object AuthRequestIntent {
     internal const val EXTRA_EXPIRES = "expires"
     internal const val EXTRA_INTENT_TOKEN = "intent_token"
 
-    private const val PREFS = "auth_intent"
+    private const val PREFS = "auth_intent_vault"
+    private const val LEGACY_PREFS = "auth_intent"
     private const val KEY_TOKEN = "token"
 
     /**
      * App-private token that distinguishes a real notification tap from an
-     * external explicit intent. MainActivity is exported for the launcher, so
-     * an installed app can otherwise forge an approval request.
+     * external explicit intent. Stored encrypted via AndroidKeyStore AES-GCM.
      */
     fun token(context: Context): String {
-        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val existing = prefs.getString(KEY_TOKEN, null)
-        if (existing != null) return existing
+        val existing = SecureVault.getString(context, PREFS, KEY_TOKEN)
+        if (!existing.isNullOrEmpty()) return existing
         val created = java.util.UUID.randomUUID().toString()
-        prefs.edit().putString(KEY_TOKEN, created).apply()
+        SecureVault.putString(context, PREFS, KEY_TOKEN, created)
+        context.getSharedPreferences(LEGACY_PREFS, Context.MODE_PRIVATE).edit().clear().apply()
         return created
     }
 
@@ -153,17 +156,18 @@ object AuthRequestIntent {
      */
     fun read(context: Context, intent: Intent): LoginApprovalRequest? {
         if (intent.action != ACTION) return null
-        val expected = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_TOKEN, null)
+        val expected = SecureVault.getString(context, PREFS, KEY_TOKEN)
         val supplied = intent.getStringExtra(EXTRA_INTENT_TOKEN)
         if (expected.isNullOrEmpty() || supplied != expected) return null
         return runCatching {
             val challenge = intent.getStringExtra(EXTRA_CHALLENGE) ?: return@runCatching null
+            val challengeId = intent.getStringExtra(EXTRA_CHALLENGE_ID)?.takeIf { it.isNotBlank() } ?: challenge
             val code = intent.getStringExtra(EXTRA_CHALLENGE_CODE) ?: return@runCatching null
             val browser = intent.getStringExtra(EXTRA_BROWSER).orEmpty()
             val server = intent.getStringExtra(EXTRA_SERVER) ?: return@runCatching null
             val expires = intent.getLongExtra(EXTRA_EXPIRES, 0L)
             LoginApprovalRequest.fromParts(
-                challengeId = challenge,
+                challengeId = challengeId,
                 challenge = challenge,
                 verificationCode = code,
                 browser = browser,

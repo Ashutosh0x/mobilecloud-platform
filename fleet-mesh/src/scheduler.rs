@@ -46,7 +46,9 @@ fn ranked_eligible(registry: &FleetRegistry, req: &WorkloadRequirements) -> Vec<
             b.capabilities.storage_mb,
         );
         // Higher resources first, then lexicographically smallest id.
-        b_key.cmp(&a_key).then_with(|| a.id.as_str().cmp(b.id.as_str()))
+        b_key
+            .cmp(&a_key)
+            .then_with(|| a.id.as_str().cmp(b.id.as_str()))
     });
 
     eligible

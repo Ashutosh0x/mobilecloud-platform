@@ -72,7 +72,10 @@ impl EntitlementProof {
 /// Defensive disqualification: remove every loaned share from a raw custody
 /// figure. For a compliant custodian this is a no-op (`loaned == 0`); for a
 /// non-compliant one it strips the loaned quantity before any ratio math.
-pub fn disqualify_loaned_shares(total_custody: u128, shares_on_loan: u128) -> Result<u128, PoRError> {
+pub fn disqualify_loaned_shares(
+    total_custody: u128,
+    shares_on_loan: u128,
+) -> Result<u128, PoRError> {
     total_custody
         .checked_sub(shares_on_loan)
         .ok_or(PoRError::ArithmeticUnderflow)
@@ -117,14 +120,8 @@ mod tests {
 
     #[test]
     fn disqualification_strips_loaned_shares() {
-        assert_eq!(
-            disqualify_loaned_shares(850_000, 0).unwrap(),
-            850_000
-        );
-        assert_eq!(
-            disqualify_loaned_shares(850_000, 1_000).unwrap(),
-            849_000
-        );
+        assert_eq!(disqualify_loaned_shares(850_000, 0).unwrap(), 850_000);
+        assert_eq!(disqualify_loaned_shares(850_000, 1_000).unwrap(), 849_000);
         assert_eq!(
             disqualify_loaned_shares(1_000, 2_000),
             Err(PoRError::ArithmeticUnderflow)

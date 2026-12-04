@@ -69,14 +69,38 @@ class SyncDaoTest {
     }
 
     @Test
-    fun updateStateIncrementsRetryAndRecordsError() = runTest {
+    fun nonFailureTransitionDoesNotInflateRetryCount() = runTest {
         dao.enqueueMutation(mutation("key-1"))
-        dao.updateMutationState("key-1", SyncState.CONFLICT_NEEDS_USER, "Insufficient funds")
+        // LOCAL_QUEUED -> SYNCING happens on every flush tick and must not be
+        // counted as a retry (AND-14).
+        dao.updateMutationState("key-1", SyncState.SYNCING, null)
+
+        val item = dao.observeOutbox().first().first { it.idempotencyKey == "key-1" }
+        assertEquals(SyncState.SYNCING, item.syncState)
+        assertEquals(0, item.retryCount)
+    }
+
+    @Test
+    fun failureTransitionIncrementsRetryAndRecordsError() = runTest {
+        dao.enqueueMutation(mutation("key-1"))
+        dao.recordMutationFailure("key-1", SyncState.CONFLICT_NEEDS_USER, "Insufficient funds")
 
         val item = dao.observeOutbox().first().first { it.idempotencyKey == "key-1" }
         assertEquals(SyncState.CONFLICT_NEEDS_USER, item.syncState)
         assertEquals("Insufficient funds", item.lastError)
         assertEquals(1, item.retryCount)
+    }
+
+    @Test
+    fun confirmMutationRejectsUnsolicitedAck() = runTest {
+        // An ACK for a key we never queued (or already settled) must not settle
+        // anything (AND-03).
+        assertEquals(0, dao.confirmMutation("never-queued"))
+
+        dao.enqueueMutation(mutation("key-1"))
+        assertEquals(1, dao.confirmMutation("key-1"))
+        // Duplicate ACK for the now-CLOUD_CONFIRMED row is a no-op.
+        assertEquals(0, dao.confirmMutation("key-1"))
     }
 
     @Test

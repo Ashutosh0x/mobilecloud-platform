@@ -78,11 +78,7 @@ pub struct ShieldLayer {
 
 impl ShieldState {
     /// Create a state from the three components.
-    pub fn new(
-        blocklist: Blocklist,
-        rate_limiter: SlidingWindowLimiter,
-        waf: WafEngine,
-    ) -> Self {
+    pub fn new(blocklist: Blocklist, rate_limiter: SlidingWindowLimiter, waf: WafEngine) -> Self {
         Self {
             blocklist,
             rate_limiter,
@@ -94,11 +90,7 @@ impl ShieldState {
 
 impl ShieldLayer {
     /// Create a new `ShieldLayer` from the given shield components.
-    pub fn new(
-        blocklist: Blocklist,
-        rate_limiter: SlidingWindowLimiter,
-        waf: WafEngine,
-    ) -> Self {
+    pub fn new(blocklist: Blocklist, rate_limiter: SlidingWindowLimiter, waf: WafEngine) -> Self {
         Self {
             state: ShieldState {
                 blocklist,
@@ -252,7 +244,10 @@ pub enum Verdict {
     /// The client exceeded its rate limit.
     RateLimited { retry_after_secs: u64 },
     /// The request matched a WAF rule.
-    WafBlocked { rule_id: String, description: String },
+    WafBlocked {
+        rule_id: String,
+        description: String,
+    },
 }
 
 /// Runs the shield's checks against a request without producing a response.
@@ -300,11 +295,7 @@ pub fn evaluate(
 /// The relay calls this for its second phase: the blocklist and the rate
 /// limiter have already been consulted for the same request, and consulting
 /// the rate limiter twice would charge the client twice for one request.
-pub fn evaluate_body(
-    parts: &http::request::Parts,
-    body: &[u8],
-    state: &ShieldState,
-) -> Verdict {
+pub fn evaluate_body(parts: &http::request::Parts, body: &[u8], state: &ShieldState) -> Verdict {
     match state.waf.inspect(parts, Some(body)) {
         WafVerdict::Block {
             rule_id,
@@ -438,7 +429,10 @@ mod tests {
         headers.insert("x-real-ip", "198.51.100.1".parse().unwrap());
         let peer = Some(addr("127.0.0.1:4000"));
         let proxies = trusted(&["127.0.0.1"]);
-        assert_eq!(extract_client_ip(&headers, peer, &proxies), ip("198.51.100.1"));
+        assert_eq!(
+            extract_client_ip(&headers, peer, &proxies),
+            ip("198.51.100.1")
+        );
     }
 
     #[test]
@@ -478,13 +472,17 @@ mod tests {
         headers.insert("cf-connecting-ip", "198.51.100.7".parse().unwrap());
         let peer = Some(addr("127.0.0.1:5000"));
         let proxies = trusted(&["127.0.0.1"]);
-        assert_eq!(extract_client_ip(&headers, peer, &proxies), ip("198.51.100.7"));
+        assert_eq!(
+            extract_client_ip(&headers, peer, &proxies),
+            ip("198.51.100.7")
+        );
     }
 
     #[test]
     fn reads_connect_info_extension() {
         let mut req = Request::builder().body(()).unwrap();
-        req.extensions_mut().insert(ConnectInfo(addr("9.9.9.9:1234")));
+        req.extensions_mut()
+            .insert(ConnectInfo(addr("9.9.9.9:1234")));
         assert_eq!(peer_addr(&req), Some(addr("9.9.9.9:1234")));
     }
 

@@ -1,15 +1,18 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   FurlPaySyncSocket,
   derivePlaneState,
   describePlaneState,
+  discardMutation,
   enqueueMutation,
   flushOutbox,
   getSnapshot,
+  retryMutation,
   subscribe,
   type FlushResult,
   type OutboxMutation,
   type PlaneState,
+  type SocketStatus,
   type SyncSnapshot,
 } from '../syncClient';
 import {
@@ -29,6 +32,8 @@ const EMPTY_SNAPSHOT: SyncSnapshot = {
   lastSyncedAt: null,
   outbox: [],
 };
+
+const DISCONNECTED: SocketStatus = { connected: false, reconnectExhausted: false };
 
 export interface UseSyncClientOptions {
   edgeHealthUrl?: string;
@@ -50,10 +55,14 @@ export interface UseSyncClientResult {
   fleet: FleetHealth | null;
   pcAgentUrl: string;
   setPcAgentUrl: (url: string) => void;
+  socketStatus: SocketStatus;
   enqueue: (kind: string, payload: unknown) => Promise<OutboxMutation>;
   flush: () => Promise<FlushResult>;
   refresh: () => Promise<void>;
   drainPc: () => Promise<DrainResult>;
+  retrySync: () => void;
+  retryMutation: (idempotencyKey: string) => Promise<void>;
+  discardMutation: (idempotencyKey: string) => Promise<void>;
 }
 
 /** React binding over src/syncClient.ts — real outbox, real plane state, no mock data. */
@@ -68,6 +77,8 @@ export function useSyncClient(options: UseSyncClientOptions = {}): UseSyncClient
   const [fleet, setFleet] = useState<FleetHealth | null>(null);
   const [headSeq, setHeadSeq] = useState(0);
   const [pcAgentUrl, setPcAgentUrl] = useState(options.pcAgentUrl ?? DEFAULT_PC_AGENT_URL);
+  const [socketStatus, setSocketStatus] = useState<SocketStatus>(DISCONNECTED);
+  const socketRef = useRef<FurlPaySyncSocket | null>(null);
 
   const refresh = useCallback(async (): Promise<void> => {
     setSnapshot(await getSnapshot());
@@ -126,9 +137,14 @@ export function useSyncClient(options: UseSyncClientOptions = {}): UseSyncClient
       },
       onAck: () => void refresh(),
       onLive: () => void refresh(),
+      onStatusChange: (status) => setSocketStatus(status),
     });
+    socketRef.current = socket;
     void socket.connect();
-    return () => socket.close();
+    return () => {
+      socketRef.current = null;
+      socket.close();
+    };
   }, [refresh]);
 
   const pcHealthy = fleet ? fleet.pc.status === 'online' : true;
@@ -164,6 +180,26 @@ export function useSyncClient(options: UseSyncClientOptions = {}): UseSyncClient
     return result;
   }, [refresh]);
 
+  const retrySync = useCallback((): void => {
+    socketRef.current?.retry();
+  }, []);
+
+  const retryConflict = useCallback(
+    async (idempotencyKey: string): Promise<void> => {
+      await retryMutation(idempotencyKey);
+      await refresh();
+    },
+    [refresh],
+  );
+
+  const discardConflict = useCallback(
+    async (idempotencyKey: string): Promise<void> => {
+      await discardMutation(idempotencyKey);
+      await refresh();
+    },
+    [refresh],
+  );
+
   const drainPc = useCallback((): Promise<DrainResult> => drainPcNode(pcAgentUrl), [pcAgentUrl]);
 
   return {
@@ -180,9 +216,13 @@ export function useSyncClient(options: UseSyncClientOptions = {}): UseSyncClient
     fleet,
     pcAgentUrl,
     setPcAgentUrl,
+    socketStatus,
     enqueue,
     flush,
     refresh,
     drainPc,
+    retrySync,
+    retryMutation: retryConflict,
+    discardMutation: discardConflict,
   };
 }

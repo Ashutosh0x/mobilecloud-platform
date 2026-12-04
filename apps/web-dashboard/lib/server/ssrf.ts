@@ -188,6 +188,12 @@ export async function resolveSafeUrl(rawUrl: string, options: SafeRequestOptions
   if (url.username || url.password) {
     throw new SsrfError(400, "credentials in the target URL are not allowed");
   }
+  const bareHost = url.hostname.startsWith("[") && url.hostname.endsWith("]")
+    ? url.hostname.slice(1, -1)
+    : url.hostname;
+  if (/^\d+$/.test(bareHost) || /^0x[0-9a-f]+$/i.test(bareHost)) {
+    throw new SsrfError(400, "numeric host literals are not permitted");
+  }
   const resolve = options.resolve ?? resolveHost;
   let addresses: ResolvedAddress[];
   try {
@@ -226,15 +232,36 @@ export async function safeRequest(
   const transport = options.transport ?? nodeTransport;
 
   let current = rawUrl;
+  let currentInit: RequestInit = { ...init };
   for (let hop = 0; hop <= maxRedirects; hop++) {
     const { url, addresses } = await resolveSafeUrl(current, options);
-    const response = await transport(url, addresses, init, timeoutMs);
+    const response = await transport(url, addresses, currentInit, timeoutMs);
     const location = response.headers.get("location");
     const isRedirect = response.status >= 300 && response.status < 400;
     if (!isRedirect || !location) return response;
     if (hop === maxRedirects) throw new SsrfError(502, "the target redirected too many times");
+    const nextUrl = new URL(location, url);
+    if (url.protocol === "https:" && nextUrl.protocol !== "https:") {
+      throw new SsrfError(403, "refusing HTTPS to HTTP downgrade redirect");
+    }
+    const nextHeaders = new Headers(currentInit.headers as HeadersInit | undefined);
+    if (nextUrl.origin !== url.origin) {
+      nextHeaders.delete("authorization");
+      nextHeaders.delete("cookie");
+      nextHeaders.delete("proxy-authorization");
+      nextHeaders.delete("x-api-key");
+    }
+    let nextMethod = (currentInit.method ?? "GET").toUpperCase();
+    let nextBody = currentInit.body;
+    if ((response.status === 301 || response.status === 302 || response.status === 303) && nextMethod !== "GET" && nextMethod !== "HEAD") {
+      nextMethod = "GET";
+      nextBody = undefined;
+      nextHeaders.delete("content-type");
+      nextHeaders.delete("content-length");
+    }
+    currentInit = { ...currentInit, method: nextMethod, body: nextBody, headers: nextHeaders };
     // A redirect target is resolved and validated like any other target.
-    current = new URL(location, url).toString();
+    current = nextUrl.toString();
   }
   throw new SsrfError(502, "the target redirected too many times");
 }

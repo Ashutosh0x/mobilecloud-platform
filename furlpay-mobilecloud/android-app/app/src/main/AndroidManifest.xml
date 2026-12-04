@@ -22,8 +22,12 @@
     <!-- Android 16+ promoted / Live Update notifications for catch-up reconciliation. -->
     <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
-    <!-- Only declared for enterprise / sideloaded core-functionality fleets. -->
-    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!--
+      AND-13: REQUEST_IGNORE_BATTERY_OPTIMIZATIONS is deliberately NOT declared.
+      It is restricted by Google Play policy, so users are instead routed through
+      the read-only ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS list to grant the
+      exemption themselves (see NodeProtectionHelper).
+    -->
 
     <application
         android:name=".FurlPayApp"
@@ -67,14 +71,45 @@
                 android:value="User-enabled distributed edge compute node maintaining a persistent outbound mTLS WebSocket link and health heartbeats while the device is powered on and connected." />
         </service>
 
+        <!--
+          AND-12: kept non-exported. Both declared actions are protected
+          broadcasts, so the system still delivers them without widening the
+          component surface to other apps.
+        -->
         <receiver
             android:name=".recovery.BootAndPackageReceiver"
             android:enabled="true"
-            android:exported="true">
+            android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
+
+        <!--
+          Cloud-originated push events (Firebase Cloud Messaging).
+
+          The service is declared unconditionally so the manifest stays valid
+          for every build, but it is only ever instantiated by the system when
+          a push actually arrives - which requires a configured Firebase
+          project. When none is configured the app keeps using its outbound
+          mTLS WebSocket channel (see push/CloudEventRouter.kt).
+
+          NO additional permission is needed for this:
+            * INTERNET is already declared above (FCM talks to Google servers).
+            * POST_NOTIFICATIONS is already declared above and covers the
+              catch-up notifications the push path may raise.
+            * The device credential used to unlock the Keystore-backed session
+              token needs no USE_BIOMETRIC permission - the key is bound to the
+              device unlock (AUTH_DEVICE_CREDENTIAL), not to a biometric.
+        -->
+        <service
+            android:name=".push.FurlPayFirebaseMessagingService"
+            android:enabled="true"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>
     </application>
 </manifest>

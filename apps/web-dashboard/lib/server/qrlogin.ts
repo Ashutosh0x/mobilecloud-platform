@@ -175,7 +175,7 @@ export function qrLoginStatus(db: DatabaseSync, id: string, pollSecret: string):
   if (tokenHash(pollSecret) !== row.poll_secret_hash) throw new QrLoginError(403, "That login request is not yours to read.");
   if (row.expires_at <= Date.now() && row.status !== "consumed") {
     tx(db, () => {
-      db.prepare("UPDATE qr_login_challenges SET status = 'expired' WHERE id = ? AND status IN ('waiting','scanned')").run(id);
+      db.prepare("UPDATE qr_login_challenges SET status = 'expired' WHERE id = ? AND status IN ('waiting','scanned')").run(row.id);
     });
     return { status: "expired", row };
   }
@@ -192,7 +192,7 @@ export function scanQrLogin(db: DatabaseSync, id: string, input: { deviceName?: 
   if (row.expires_at <= Date.now()) throw new QrLoginError(410, "That login request expired.");
   if (row.status !== "waiting") return;
   tx(db, () => {
-    db.prepare("UPDATE qr_login_challenges SET status = 'scanned', scanned_at = ? WHERE id = ? AND status = 'waiting'").run(Date.now(), id);
+    db.prepare("UPDATE qr_login_challenges SET status = 'scanned', scanned_at = ? WHERE id = ? AND status = 'waiting'").run(Date.now(), row.id);
   });
 }
 
@@ -231,7 +231,7 @@ export function approveQrLogin(
   tx(db, () => {
     db.prepare(
       "UPDATE qr_login_challenges SET status = 'approved', approved_by = ?, credential_id = ?, device_id = ?, approved_at = ? WHERE id = ? AND status IN ('waiting','scanned')",
-    ).run(input.userId, input.credentialId ?? null, input.deviceId ?? null, Date.now(), input.challengeId);
+    ).run(input.userId, input.credentialId ?? null, input.deviceId ?? null, Date.now(), row.id);
   });
   return { approvedBy: input.userId };
 }
@@ -241,7 +241,7 @@ export function denyQrLogin(db: DatabaseSync, id: string): void {
   const row = read(db, id);
   if (!row) throw new QrLoginError(404, "That login request is unknown.");
   tx(db, () => {
-    db.prepare("UPDATE qr_login_challenges SET status = 'denied' WHERE id = ? AND status IN ('waiting','scanned')").run(id);
+    db.prepare("UPDATE qr_login_challenges SET status = 'denied' WHERE id = ? AND status IN ('waiting','scanned')").run(row.id);
   });
 }
 
@@ -252,9 +252,11 @@ export function denyQrLogin(db: DatabaseSync, id: string): void {
  * tabs cannot mint two sessions from one approval.
  */
 export function consumeQrLogin(db: DatabaseSync, id: string): boolean {
+  const row = read(db, id);
+  if (!row) return false;
   const result = db.prepare(
     "UPDATE qr_login_challenges SET status = 'consumed' WHERE id = ? AND status = 'approved'",
-  ).run(id);
+  ).run(row.id);
   return Number(result.changes) === 1;
 }
 

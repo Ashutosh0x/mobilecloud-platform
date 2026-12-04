@@ -1,0 +1,15 @@
+﻿# MobileCloud WebSocket Agent - tunnel configuration template.
+#
+# The device never opens an inbound port: all traffic leaves through an
+# outbound mTLS WebSocket to the coordination endpoint.
+
+[ tunnel ]
+url = "wss://sync.furlpay.example/v1/node"
+heartbeat_interval_sec = 15
+reconnect_base_ms = 1000
+reconnect_max_ms = 60000
+reconnect_jitter_ms = 500
+
+[security]
+cert_path = "C:\\ProgramData\\MobileCloud\\data\\node.crt"
+key_path  = "C:\\ProgramData\\MobileCloud\\data\\node.key"

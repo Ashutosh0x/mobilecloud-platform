@@ -33,7 +33,11 @@ impl Pkce {
             .collect();
         let state: String = hex::encode(rand::thread_rng().gen::<[u8; 16]>());
         let challenge = challenge_for(&verifier);
-        Self { verifier, challenge, state }
+        Self {
+            verifier,
+            challenge,
+            state,
+        }
     }
 }
 
@@ -72,7 +76,10 @@ pub fn wait_for_callback(
                     .and_then(|line| line.split_whitespace().nth(1))
                     .unwrap_or_default()
                     .to_string();
-                let query = target.split_once('?').map(|(_, query)| query).unwrap_or_default();
+                let query = target
+                    .split_once('?')
+                    .map(|(_, query)| query)
+                    .unwrap_or_default();
                 let params = parse_query(query);
                 let parameter = |name: &str| {
                     params
@@ -84,7 +91,10 @@ pub fn wait_for_callback(
                 let code = parameter("code");
                 let state = parameter("state").unwrap_or_default();
                 if let Some(error) = &denied {
-                    respond(&mut socket, "Authorization was denied. You can close this window.");
+                    respond(
+                        &mut socket,
+                        "Authorization was denied. You can close this window.",
+                    );
                     bail!("The browser denied the request ({error}).");
                 }
                 if state != expected_state {
@@ -94,7 +104,10 @@ pub fn wait_for_callback(
                     );
                     bail!("The authorization response did not match this login (state mismatch).");
                 }
-                respond(&mut socket, "Signed in. You can close this window and return to the terminal.");
+                respond(
+                    &mut socket,
+                    "Signed in. You can close this window and return to the terminal.",
+                );
                 return code.context("The browser returned without an authorization code.");
             }
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {

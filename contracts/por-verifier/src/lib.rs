@@ -37,7 +37,7 @@ use soroban_sdk::{
 };
 use storage::{
     asset_policy, is_frozen, last_sequence, AssetPolicy, AttestationRecord, ConfigKey, DataKey,
-    STATUS_CRITICAL, STATUS_FROZEN, STATUS_HEALTHY, STATUS_STALE, STATUS_WARNING, STALE_AFTER_SECS,
+    STALE_AFTER_SECS, STATUS_CRITICAL, STATUS_FROZEN, STATUS_HEALTHY, STATUS_STALE, STATUS_WARNING,
 };
 
 /// One Acurast mesh node's hardware signature over the canonical digest.
@@ -95,7 +95,9 @@ impl HardenedProofOfReserveContract {
         }
         env.storage().instance().set(&ConfigKey::Admin, &admin);
         env.storage().instance().set(&ConfigKey::Signers, &signers);
-        env.storage().instance().set(&ConfigKey::Threshold, &threshold);
+        env.storage()
+            .instance()
+            .set(&ConfigKey::Threshold, &threshold);
         // Genesis TTL: pin the instance (which also covers the WASM code
         // lifetime) out to the 120-day target from day one.
         env.storage()
@@ -179,11 +181,8 @@ impl HardenedProofOfReserveContract {
             if !authorized_signers.contains(&sig.public_key) {
                 return Err(PoRError::UnauthorizedSigner);
             }
-            env.crypto().ed25519_verify(
-                &sig.public_key,
-                &digest.clone().into(),
-                &sig.signature,
-            );
+            env.crypto()
+                .ed25519_verify(&sig.public_key, &digest.clone().into(), &sig.signature);
             valid_count += 1;
         }
         if valid_count < threshold {
@@ -231,9 +230,10 @@ impl HardenedProofOfReserveContract {
             status: status.clone(),
         };
 
-        env.storage()
-            .persistent()
-            .set(&DataKey::LastSequence(asset_symbol.clone()), &sequence_number);
+        env.storage().persistent().set(
+            &DataKey::LastSequence(asset_symbol.clone()),
+            &sequence_number,
+        );
         env.storage()
             .persistent()
             .set(&DataKey::LatestRecord(asset_symbol.clone()), &record);
@@ -249,21 +249,29 @@ impl HardenedProofOfReserveContract {
         let seq_key = DataKey::LastSequence(asset_symbol.clone());
         let record_key = DataKey::LatestRecord(asset_symbol.clone());
         let status_key = DataKey::AssetStatus(asset_symbol.clone());
-        env.storage()
-            .persistent()
-            .extend_ttl(&seq_key, TTL_THRESHOLD_LEDGERS, TTL_EXTEND_TO_LEDGERS);
-        env.storage()
-            .persistent()
-            .extend_ttl(&record_key, TTL_THRESHOLD_LEDGERS, TTL_EXTEND_TO_LEDGERS);
-        env.storage()
-            .persistent()
-            .extend_ttl(&status_key, TTL_THRESHOLD_LEDGERS, TTL_EXTEND_TO_LEDGERS);
+        env.storage().persistent().extend_ttl(
+            &seq_key,
+            TTL_THRESHOLD_LEDGERS,
+            TTL_EXTEND_TO_LEDGERS,
+        );
+        env.storage().persistent().extend_ttl(
+            &record_key,
+            TTL_THRESHOLD_LEDGERS,
+            TTL_EXTEND_TO_LEDGERS,
+        );
+        env.storage().persistent().extend_ttl(
+            &status_key,
+            TTL_THRESHOLD_LEDGERS,
+            TTL_EXTEND_TO_LEDGERS,
+        );
         // A governance-set policy rides the same attestation cadence.
         let policy_key = DataKey::AssetPolicy(asset_symbol.clone());
         if env.storage().persistent().has(&policy_key) {
-            env.storage()
-                .persistent()
-                .extend_ttl(&policy_key, TTL_THRESHOLD_LEDGERS, TTL_EXTEND_TO_LEDGERS);
+            env.storage().persistent().extend_ttl(
+                &policy_key,
+                TTL_THRESHOLD_LEDGERS,
+                TTL_EXTEND_TO_LEDGERS,
+            );
         }
 
         env.events()
@@ -277,8 +285,10 @@ impl HardenedProofOfReserveContract {
         env.storage()
             .persistent()
             .set(&DataKey::AssetFrozen(asset_symbol.clone()), &true);
-        env.events()
-            .publish((Symbol::new(&env, "GOVERNANCE"), asset_symbol), STATUS_FROZEN);
+        env.events().publish(
+            (Symbol::new(&env, "GOVERNANCE"), asset_symbol),
+            STATUS_FROZEN,
+        );
         Ok(())
     }
 
@@ -379,22 +389,25 @@ impl HardenedProofOfReserveContract {
         let seq = last_sequence(&env, &asset_symbol);
 
         // Extend the three records we just touched (no-op below threshold).
-        env.storage()
-            .persistent()
-            .extend_ttl(&seq_key, TTL_THRESHOLD_LEDGERS, TTL_EXTEND_TO_LEDGERS);
-        env.storage()
-            .persistent()
-            .extend_ttl(&record_key, TTL_THRESHOLD_LEDGERS, TTL_EXTEND_TO_LEDGERS);
-        env.storage()
-            .persistent()
-            .extend_ttl(&status_key, TTL_THRESHOLD_LEDGERS, TTL_EXTEND_TO_LEDGERS);
+        env.storage().persistent().extend_ttl(
+            &seq_key,
+            TTL_THRESHOLD_LEDGERS,
+            TTL_EXTEND_TO_LEDGERS,
+        );
+        env.storage().persistent().extend_ttl(
+            &record_key,
+            TTL_THRESHOLD_LEDGERS,
+            TTL_EXTEND_TO_LEDGERS,
+        );
+        env.storage().persistent().extend_ttl(
+            &status_key,
+            TTL_THRESHOLD_LEDGERS,
+            TTL_EXTEND_TO_LEDGERS,
+        );
 
         match &record {
             Some(r) => {
-                let view = if env
-                    .ledger()
-                    .timestamp()
-                    .saturating_sub(r.epoch_timestamp)
+                let view = if env.ledger().timestamp().saturating_sub(r.epoch_timestamp)
                     > STALE_AFTER_SECS
                 {
                     STATUS_STALE

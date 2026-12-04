@@ -47,7 +47,12 @@ pub struct Reconciler {
 
 impl Reconciler {
     pub fn new(chain: Box<dyn ConfirmOnly + Send>, store: StellarStore) -> Self {
-        Self { chain, store, max_attempts: DEFAULT_MAX_RECONCILE_ATTEMPTS, interval: DEFAULT_RECONCILE_INTERVAL }
+        Self {
+            chain,
+            store,
+            max_attempts: DEFAULT_MAX_RECONCILE_ATTEMPTS,
+            interval: DEFAULT_RECONCILE_INTERVAL,
+        }
     }
 
     pub fn with_max_attempts(mut self, max_attempts: u32) -> Self {
@@ -116,7 +121,9 @@ impl Reconciler {
                     // Still not in a ledger. The phase stays ambiguous: the
                     // transaction may be there, and it must not be submitted
                     // again.
-                    record.phase = if record.phase == Phase::Submitted || record.phase == Phase::PendingConfirmation {
+                    record.phase = if record.phase == Phase::Submitted
+                        || record.phase == Phase::PendingConfirmation
+                    {
                         Phase::PendingConfirmation
                     } else {
                         record.phase
@@ -129,7 +136,8 @@ impl Reconciler {
                         // The transaction is in a ledger and it failed.
                         record.phase = Phase::Failed;
                     }
-                    record.reason = format!("{text} (the intent stays pending and is never resubmitted)");
+                    record.reason =
+                        format!("{text} (the intent stays pending and is never resubmitted)");
                     tracing::warn!(intent_id = %record.intent_id, %error, "stellar reconciliation read failed");
                 }
             }
@@ -197,8 +205,15 @@ mod tests {
     }
 
     impl Chain for Counting {
-        fn load_account(&mut self, _: &str) -> Result<crate::stellar_execution::AccountState, ExecError> {
-            Ok(crate::stellar_execution::AccountState { sequence: 3, balance_stroops: 5_000_000 })
+        fn load_account(
+            &mut self,
+            _: &str,
+        ) -> Result<crate::stellar_execution::AccountState, ExecError> {
+            Ok(crate::stellar_execution::AccountState {
+                sequence: 3,
+                balance_stroops: 5_000_000,
+                balances: Vec::new(),
+            })
         }
         fn submit(&mut self, _: &str) -> Result<String, ExecError> {
             panic!("the reconciliation worker must never submit");
@@ -210,7 +225,8 @@ mod tests {
     }
 
     fn temp_path(name: &str) -> std::path::PathBuf {
-        let path = std::env::temp_dir().join(format!("mc-reconciler-{name}-{}.db", std::process::id()));
+        let path =
+            std::env::temp_dir().join(format!("mc-reconciler-{name}-{}.db", std::process::id()));
         let _ = std::fs::remove_file(&path);
         path
     }
@@ -237,8 +253,15 @@ mod tests {
     }
 
     impl Chain for TimesOut {
-        fn load_account(&mut self, _: &str) -> Result<crate::stellar_execution::AccountState, ExecError> {
-            Ok(crate::stellar_execution::AccountState { sequence: 3, balance_stroops: 5_000_000 })
+        fn load_account(
+            &mut self,
+            _: &str,
+        ) -> Result<crate::stellar_execution::AccountState, ExecError> {
+            Ok(crate::stellar_execution::AccountState {
+                sequence: 3,
+                balance_stroops: 5_000_000,
+                balances: Vec::new(),
+            })
         }
         fn submit(&mut self, _: &str) -> Result<String, ExecError> {
             self.submits.fetch_add(1, Ordering::SeqCst);
@@ -258,7 +281,11 @@ mod tests {
         let mut executor = Executor::new(
             ExecutionNetwork::Testnet,
             SigningKey::from_bytes(&[4u8; 32]),
-            TimesOut { submits: submits.clone(), ledger: None, confirms: Arc::new(AtomicU32::new(0)) },
+            TimesOut {
+                submits: submits.clone(),
+                ledger: None,
+                confirms: Arc::new(AtomicU32::new(0)),
+            },
             10_000_000,
             10_000,
         )
@@ -267,15 +294,25 @@ mod tests {
         // The hash is known even though the submission timed out: it was
         // calculated locally and stored before the envelope was sent.
         assert_eq!(record.phase, Phase::SubmissionUnknown);
-        let hash = record.hash.clone().expect("the hash must be stored before submission");
-        assert_eq!(hash.len(), 64, "a Stellar transaction hash is 64 hex characters");
+        let hash = record
+            .hash
+            .clone()
+            .expect("the hash must be stored before submission");
+        assert_eq!(
+            hash.len(),
+            64,
+            "a Stellar transaction hash is 64 hex characters"
+        );
         assert!(hash.chars().all(|c| c.is_ascii_hexdigit()));
         assert_eq!(submits.load(Ordering::SeqCst), 1);
         drop(executor);
 
         // A restart still has the hash, so the worker can read it back.
         let reopened = StellarStore::open(&path).unwrap();
-        let saved = reopened.get("ambiguous").unwrap().expect("the row must survive the restart");
+        let saved = reopened
+            .get("ambiguous")
+            .unwrap()
+            .expect("the row must survive the restart");
         assert_eq!(saved.hash.as_deref(), Some(hash.as_str()));
         assert_eq!(saved.phase, Phase::SubmissionUnknown);
         let _ = std::fs::remove_file(&path);
@@ -290,7 +327,11 @@ mod tests {
         let mut executor = Executor::new(
             ExecutionNetwork::Testnet,
             SigningKey::from_bytes(&[4u8; 32]),
-            TimesOut { submits: submits.clone(), ledger: Some(4242), confirms: confirms.clone() },
+            TimesOut {
+                submits: submits.clone(),
+                ledger: Some(4242),
+                confirms: confirms.clone(),
+            },
             10_000_000,
             10_000,
         )
@@ -301,7 +342,10 @@ mod tests {
 
         let store = StellarStore::open(&path).unwrap();
         let mut worker = Reconciler::new(
-            Box::new(Counting { confirms: confirms.clone(), ledger: Some(4242) }),
+            Box::new(Counting {
+                confirms: confirms.clone(),
+                ledger: Some(4242),
+            }),
             store,
         );
         let settled = worker.reconcile_once().unwrap();
@@ -323,7 +367,11 @@ mod tests {
         let mut executor = Executor::new(
             ExecutionNetwork::Testnet,
             SigningKey::from_bytes(&[4u8; 32]),
-            TimesOut { submits: submits.clone(), ledger: None, confirms: confirms.clone() },
+            TimesOut {
+                submits: submits.clone(),
+                ledger: None,
+                confirms: confirms.clone(),
+            },
             10_000_000,
             10_000,
         )
@@ -333,7 +381,10 @@ mod tests {
 
         let store = StellarStore::open(&path).unwrap();
         let mut worker = Reconciler::new(
-            Box::new(Counting { confirms: confirms.clone(), ledger: None }),
+            Box::new(Counting {
+                confirms: confirms.clone(),
+                ledger: None,
+            }),
             store,
         )
         .with_max_attempts(2);
@@ -357,7 +408,11 @@ mod tests {
         let mut executor = Executor::new(
             ExecutionNetwork::Testnet,
             SigningKey::from_bytes(&[4u8; 32]),
-            TimesOut { submits: submits.clone(), ledger: None, confirms: Arc::new(AtomicU32::new(0)) },
+            TimesOut {
+                submits: submits.clone(),
+                ledger: None,
+                confirms: Arc::new(AtomicU32::new(0)),
+            },
             10_000_000,
             10_000,
         )
@@ -368,7 +423,11 @@ mod tests {
             assert_eq!(again.phase, first.phase);
             assert_eq!(again.hash, first.hash);
         }
-        assert_eq!(submits.load(Ordering::SeqCst), 1, "a replay must not pay twice");
+        assert_eq!(
+            submits.load(Ordering::SeqCst),
+            1,
+            "a replay must not pay twice"
+        );
         let _ = std::fs::remove_file(&path);
     }
 }

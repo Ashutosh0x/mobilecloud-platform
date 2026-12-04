@@ -1,10 +1,12 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
+import { BALANCES_URL, MUTATIONS_URL, SYNC_AUTH_TOKEN, SYNC_URL } from './config';
 
 /**
  * FurlPay MobileCloud — offline-first sync client.
  *
  * Implements the shared interface contract:
  *  - REST:    POST https://edge.furlpay.example/api/v1/mutations
+ *             Authorization: Bearer <session token>   (WEB-01)
  *             body {idempotency_key, kind, payload, origin_node, base_seq}
  *             ->   {seq, authoritative}
  *  - WS:      wss://edge.furlpay.example/api/v1/sync  (see FurlPaySyncSocket)
@@ -14,6 +16,7 @@ import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
  *  - Web Locks API:            https://developer.mozilla.org/en-US/docs/Web/API/Web_Locks_API
  *  - BroadcastChannel API:     https://developer.mozilla.org/en-US/docs/Web/API/Broadcast_Channel_API
  *  - Background Synchronization: https://developer.mozilla.org/en-US/docs/Web/API/Background_Synchronization_API
+ *  - Web Crypto (SubtleCrypto): https://developer.mozilla.org/en-US/docs/Web/API/SubtleCrypto
  */
 
 /* --------------------------------------------------------------------------------------------
@@ -30,14 +33,25 @@ export type PlaneState =
 /** Local outbox lifecycle for an idempotent mutation. */
 export type OutboxState = 'LOCAL_QUEUED' | 'SYNCING' | 'CLOUD_CONFIRMED' | 'CONFLICT';
 
+/** AES-GCM ciphertext blob persisted instead of a plaintext payload (WEB-10). */
+export interface EncryptedBlob {
+  iv: string;
+  ct: string;
+}
+
 export interface OutboxMutation {
   idempotency_key: string;
   kind: string;
+  /** Plaintext in memory only; stripped and replaced by `enc` before persisting. */
   payload: unknown;
   base_seq: number;
   state: OutboxState;
   retry_count: number;
   created_at: number;
+  /** Present when `payload` is encrypted at rest. */
+  enc?: EncryptedBlob;
+  /** Human-readable reason for the last failure (surfaced for CONFLICT rows). */
+  last_error?: string;
 }
 
 /** Wire shape accepted by the Sync Coordinator REST endpoint. */
@@ -68,8 +82,7 @@ export interface SyncEvent {
 
 /** WebSocket envelopes (client <-> Durable Object). */
 export type SyncEnvelope =
-  | { type: 'SYNC_HELLO'; node_id: string; role: string; last_seq: number }
-  | { type: 'MUTATION_PUSH'; idempotency_key: string; kind: string; payload: unknown; origin_node: string; base_seq: number }
+  | { type: 'SYNC_HELLO'; node_id: string; role: string; last_seq: number; token?: string }
   | { type: 'SYNC_DELTAS'; events: SyncEvent[]; head_seq: number }
   | { type: 'SYNC_CAUGHT_UP'; head_seq: number }
   | { type: 'MUTATION_ACK'; idempotency_key: string; seq: number; authoritative: boolean }
@@ -81,6 +94,12 @@ export interface SyncSnapshot {
   lastSeq: number;
   lastSyncedAt: number | null;
   outbox: OutboxMutation[];
+}
+
+/** Options for the (paginated) outbox snapshot (WEB-06). */
+export interface SnapshotOptions {
+  limit?: number;
+  offset?: number;
 }
 
 /** Cross-context notification payload (local listeners + BroadcastChannel). */
@@ -101,6 +120,56 @@ export interface DeriveStateInput {
   pendingCount?: number;
 }
 
+/** Runtime validation of an untrusted cross-tab message (WEB-07). */
+export function isSyncMessage(value: unknown): value is SyncMessage {
+  if (!value || typeof value !== 'object') return false;
+  const type = (value as { type?: unknown }).type;
+  if (type === 'OUTBOX_CHANGED') return true;
+  if (type === 'SYNC_COMPLETED') {
+    return typeof (value as { confirmed?: unknown }).confirmed === 'number';
+  }
+  return false;
+}
+
+function isSyncEvent(value: unknown): value is SyncEvent {
+  if (!value || typeof value !== 'object') return false;
+  const event = value as Record<string, unknown>;
+  return (
+    typeof event.seq === 'number' &&
+    typeof event.event_id === 'string' &&
+    typeof event.kind === 'string' &&
+    typeof event.origin_node === 'string' &&
+    typeof event.authoritative === 'boolean' &&
+    typeof event.created_at === 'number'
+  );
+}
+
+/** Runtime validation of an inbound WebSocket envelope before it is trusted (WEB-04). */
+export function isSyncEnvelope(value: unknown): value is SyncEnvelope {
+  if (!value || typeof value !== 'object') return false;
+  const msg = value as Record<string, unknown>;
+  switch (msg.type) {
+    case 'SYNC_DELTAS':
+      return (
+        typeof msg.head_seq === 'number' &&
+        Array.isArray(msg.events) &&
+        msg.events.every(isSyncEvent)
+      );
+    case 'SYNC_CAUGHT_UP':
+      return typeof msg.head_seq === 'number';
+    case 'MUTATION_ACK':
+      return (
+        typeof msg.idempotency_key === 'string' &&
+        typeof msg.seq === 'number' &&
+        typeof msg.authoritative === 'boolean'
+      );
+    case 'SYNC_EVENT_LIVE':
+      return isSyncEvent(msg.event);
+    default:
+      return false;
+  }
+}
+
 /* --------------------------------------------------------------------------------------------
  * Configuration
  * ------------------------------------------------------------------------------------------ */
@@ -115,19 +184,25 @@ export interface SyncClientConfig {
   lockName: string;
   channelName: string;
   syncTag: string;
+  /** Bearer credential attached to sync REST + hello (WEB-01). */
+  authToken: string;
+  /** When true, refuse to push/sync without a configured token (fail closed). */
+  requireAuth: boolean;
   fetchImpl: typeof fetch;
 }
 
 const DEFAULT_CONFIG: SyncClientConfig = {
   dbName: 'furlpay_pwa_db',
-  mutationsUrl: 'https://edge.furlpay.example/api/v1/mutations',
-  syncUrl: 'wss://edge.furlpay.example/api/v1/sync',
-  balancesUrl: 'https://edge.furlpay.example/api/v1/balances',
+  mutationsUrl: MUTATIONS_URL,
+  syncUrl: SYNC_URL,
+  balancesUrl: BALANCES_URL,
   originNode: 'web-pwa',
   role: 'web-client',
   lockName: 'furlpay-outbox-flush',
   channelName: 'furlpay-sync',
   syncTag: 'furlpay-outbox',
+  authToken: SYNC_AUTH_TOKEN,
+  requireAuth: false,
   fetchImpl: (...args: Parameters<typeof fetch>) => fetch(...args),
 };
 
@@ -156,12 +231,36 @@ interface FurlPayDB extends DBSchema {
 const LAST_SEQ_KEY = 'last_seq';
 const LAST_SYNCED_AT_KEY = 'last_synced_at';
 const BALANCES_KEY = 'cached_balances';
+const CRYPTO_KEY_META = 'crypto_key';
+const LOCK_LEASE_KEY = 'outbox_flush_lease';
+/** Shared config the Service Worker reads to reach the endpoint with the same auth. */
+const SW_CONFIG_KEY = 'sw_config';
+
+/** Current schema version; bump + extend `upgrade` for future migrations (audit gap). */
+const DB_VERSION = 2;
 
 let dbPromise: Promise<IDBPDatabase<FurlPayDB>> | null = null;
 
+/**
+ * Publish the endpoint + bearer credential the Service Worker needs to flush the
+ * outbox while every tab is closed (WEB-01). Kept in `meta` alongside the outbox.
+ */
+async function persistSwConfig(db: IDBPDatabase<FurlPayDB>): Promise<void> {
+  await db.put(
+    'meta',
+    {
+      mutationsUrl: config.mutationsUrl,
+      authToken: config.authToken,
+      requireAuth: config.requireAuth,
+      originNode: config.originNode,
+    },
+    SW_CONFIG_KEY,
+  );
+}
+
 function getDb(): Promise<IDBPDatabase<FurlPayDB>> {
   if (!dbPromise) {
-    dbPromise = openDB<FurlPayDB>(config.dbName, 1, {
+    dbPromise = openDB<FurlPayDB>(config.dbName, DB_VERSION, {
       upgrade(db) {
         if (!db.objectStoreNames.contains('outbox')) {
           db.createObjectStore('outbox', { keyPath: 'idempotency_key' });
@@ -169,7 +268,12 @@ function getDb(): Promise<IDBPDatabase<FurlPayDB>> {
         if (!db.objectStoreNames.contains('meta')) {
           db.createObjectStore('meta');
         }
+        // v2 is additive: sensitive records are now encrypted at rest (WEB-10) using a
+        // key persisted in `meta`; no destructive change is required on upgrade.
       },
+    }).then(async (db) => {
+      await persistSwConfig(db);
+      return db;
     });
   }
   return dbPromise;
@@ -183,8 +287,10 @@ export async function getLastSeq(): Promise<number> {
 
 export async function setLastSeq(seq: number): Promise<void> {
   const db = await getDb();
-  await db.put('meta', seq, LAST_SEQ_KEY);
-  await db.put('meta', Date.now(), LAST_SYNCED_AT_KEY);
+  const tx = db.transaction('meta', 'readwrite');
+  await tx.store.put(seq, LAST_SEQ_KEY);
+  await tx.store.put(Date.now(), LAST_SYNCED_AT_KEY);
+  await tx.done;
 }
 
 export async function getLastSyncedAt(): Promise<number | null> {
@@ -194,7 +300,86 @@ export async function getLastSyncedAt(): Promise<number | null> {
 }
 
 /* --------------------------------------------------------------------------------------------
- * Cached balances (authoritative, cached for offline read)
+ * Encryption at rest (WEB-10) — non-extractable AES-GCM key persisted in IndexedDB
+ * ------------------------------------------------------------------------------------------ */
+
+function webCrypto(): Crypto | null {
+  const c = globalThis.crypto as Crypto | undefined;
+  return c && c.subtle && typeof c.subtle.generateKey === 'function' ? c : null;
+}
+
+function toBase64(bytes: ArrayBuffer | Uint8Array): string {
+  const arr = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  let binary = '';
+  for (const byte of arr) binary += String.fromCharCode(byte);
+  return btoa(binary);
+}
+
+function fromBase64(value: string): Uint8Array<ArrayBuffer> {
+  const binary = atob(value);
+  const arr = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) arr[i] = binary.charCodeAt(i);
+  return arr;
+}
+
+/** Load (or lazily create) the device-bound, non-extractable AES-GCM key. */
+async function getDataKey(): Promise<CryptoKey | null> {
+  const c = webCrypto();
+  if (!c) return null;
+  const db = await getDb();
+  const existing = (await db.get('meta', CRYPTO_KEY_META)) as CryptoKey | undefined;
+  if (existing) return existing;
+  const key = await c.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, [
+    'encrypt',
+    'decrypt',
+  ]);
+  await db.put('meta', key, CRYPTO_KEY_META);
+  return key;
+}
+
+/** Encrypt `value`; returns `null` when WebCrypto is unavailable (documented degradation). */
+async function seal(value: unknown): Promise<EncryptedBlob | null> {
+  const c = webCrypto();
+  const key = c ? await getDataKey() : null;
+  if (!c || !key) return null;
+  const iv = c.getRandomValues(new Uint8Array(12));
+  const data = new TextEncoder().encode(JSON.stringify(value ?? null));
+  const ct = await c.subtle.encrypt({ name: 'AES-GCM', iv }, key, data);
+  return { iv: toBase64(iv), ct: toBase64(ct) };
+}
+
+async function unseal(blob: EncryptedBlob): Promise<unknown> {
+  const c = webCrypto();
+  const key = c ? await getDataKey() : null;
+  if (!c || !key) return null;
+  try {
+    const plain = await c.subtle.decrypt(
+      { name: 'AES-GCM', iv: fromBase64(blob.iv) },
+      key,
+      fromBase64(blob.ct),
+    );
+    return JSON.parse(new TextDecoder().decode(plain)) as unknown;
+  } catch {
+    return null;
+  }
+}
+
+/** Build the at-rest shape of a record: plaintext payload replaced by ciphertext. */
+async function sealForStorage(record: OutboxMutation): Promise<OutboxMutation> {
+  if (record.enc) return { ...record, payload: undefined };
+  const enc = await seal(record.payload);
+  return enc ? { ...record, payload: undefined, enc } : record;
+}
+
+/** Inflate an at-rest record: ciphertext payload decrypted back to plaintext. */
+async function openPayload(record: OutboxMutation): Promise<OutboxMutation> {
+  if (!record.enc) return record;
+  const payload = await unseal(record.enc);
+  return { ...record, payload };
+}
+
+/* --------------------------------------------------------------------------------------------
+ * Cached balances (authoritative, cached for offline read; encrypted at rest — WEB-10)
  * ------------------------------------------------------------------------------------------ */
 
 export interface CachedBalances {
@@ -207,17 +392,27 @@ export interface CachedBalances {
 
 export async function getCachedBalances(): Promise<CachedBalances | null> {
   const db = await getDb();
-  const value = await db.get('meta', BALANCES_KEY);
-  return (value as CachedBalances | undefined) ?? null;
+  const value = (await db.get('meta', BALANCES_KEY)) as
+    | CachedBalances
+    | { enc: EncryptedBlob }
+    | undefined;
+  if (!value) return null;
+  if ('enc' in value && value.enc) {
+    return (await unseal(value.enc)) as CachedBalances | null;
+  }
+  return value as CachedBalances;
 }
 
 export async function cacheBalances(balances: CachedBalances): Promise<void> {
   const db = await getDb();
-  await db.put('meta', balances, BALANCES_KEY);
+  const enc = await seal(balances);
+  await db.put('meta', enc ? { enc } : balances, BALANCES_KEY);
 }
 
 export async function fetchBalances(url: string = config.balancesUrl): Promise<CachedBalances> {
-  const res = await config.fetchImpl(url, { headers: { accept: 'application/json' } });
+  const res = await config.fetchImpl(url, {
+    headers: authHeaders({ accept: 'application/json' }),
+  });
   if (!res.ok) throw new HttpStatusError(res.status);
   const body = (await res.json()) as CachedBalances;
   await cacheBalances(body);
@@ -262,7 +457,11 @@ export function subscribe(listener: (message: SyncMessage) => void): () => void 
   ensureConnectivityTriggers();
   localListeners.add(listener);
   const ch = getChannel();
-  const onMessage = (event: MessageEvent): void => listener(event.data as SyncMessage);
+  const onMessage = (event: MessageEvent): void => {
+    // Cross-tab messages are untrusted hints; validate before dispatching (WEB-07).
+    if (!isSyncMessage(event.data)) return;
+    listener(event.data);
+  };
   ch?.addEventListener('message', onMessage);
   return () => {
     localListeners.delete(listener);
@@ -274,10 +473,49 @@ export function subscribe(listener: (message: SyncMessage) => void): () => void 
  * Web Locks coordination
  * ------------------------------------------------------------------------------------------ */
 
+const LOCK_LEASE_TTL_MS = 15_000;
+
+/**
+ * IndexedDB lease fallback used when the Web Locks API is unavailable (WEB-16).
+ * A transactional compare-and-set on `meta/outbox_flush_lease` gives a cross-tab
+ * mutual exclusion that the previous bare `fn()` did not provide. Fails closed:
+ * if the lease cannot be acquired within a bounded window it throws.
+ */
+async function withLeaseFallback<T>(fn: () => Promise<T>): Promise<T> {
+  const db = await getDb();
+  const owner = newIdempotencyKey();
+  const deadline = Date.now() + LOCK_LEASE_TTL_MS * 3;
+  for (;;) {
+    const tx = db.transaction('meta', 'readwrite');
+    const current = (await tx.store.get(LOCK_LEASE_KEY)) as
+      | { owner: string; expires_at: number }
+      | undefined;
+    const now = Date.now();
+    if (!current || current.expires_at < now || current.owner === owner) {
+      await tx.store.put({ owner, expires_at: now + LOCK_LEASE_TTL_MS }, LOCK_LEASE_KEY);
+      await tx.done;
+      break;
+    }
+    await tx.done;
+    if (Date.now() > deadline) {
+      throw new Error('outbox flush lock unavailable — another context is flushing');
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50 + Math.floor(Math.random() * 50)));
+  }
+  try {
+    return await fn();
+  } finally {
+    const tx = db.transaction('meta', 'readwrite');
+    const current = (await tx.store.get(LOCK_LEASE_KEY)) as { owner: string } | undefined;
+    if (current?.owner === owner) await tx.store.delete(LOCK_LEASE_KEY);
+    await tx.done;
+  }
+}
+
 /**
  * Runs `fn` while holding the shared `furlpay-outbox-flush` lock so that multiple
  * tabs (or the Service Worker) never upload the same queued payment twice.
- * Falls back to direct execution where Web Locks is unavailable.
+ * Falls back to a cross-tab IndexedDB lease where Web Locks is unavailable.
  */
 async function withOutboxLock<T>(fn: () => Promise<T>): Promise<T> {
   const locks: LockManager | undefined =
@@ -285,7 +523,7 @@ async function withOutboxLock<T>(fn: () => Promise<T>): Promise<T> {
   if (locks && typeof locks.request === 'function') {
     return (await locks.request(config.lockName, { mode: 'exclusive' }, fn)) as T;
   }
-  return fn();
+  return withLeaseFallback(fn);
 }
 
 /* --------------------------------------------------------------------------------------------
@@ -351,9 +589,22 @@ class HttpStatusError extends Error {
   }
 }
 
+/** Raised (fail closed) when auth is required but no token is configured (WEB-01). */
+class AuthConfigError extends Error {
+  constructor() {
+    super('sync authentication token is not configured');
+    this.name = 'AuthConfigError';
+  }
+}
+
 function isOnline(): boolean {
   if (typeof navigator === 'undefined') return true;
   return navigator.onLine !== false;
+}
+
+function authHeaders(base: Record<string, string> = {}): Record<string, string> {
+  if (config.authToken) return { ...base, authorization: `Bearer ${config.authToken}` };
+  return base;
 }
 
 function newIdempotencyKey(): string {
@@ -376,6 +627,11 @@ function newIdempotencyKey(): string {
     .join('')}-${hex.slice(10, 16).join('')}`;
 }
 
+/** Persist a record with its payload encrypted at rest when a key is available. */
+async function saveRecord(db: IDBPDatabase<FurlPayDB>, record: OutboxMutation): Promise<void> {
+  await db.put('outbox', await sealForStorage(record));
+}
+
 /**
  * Enqueue an idempotent mutation into the local outbox. Financial mutations are never
  * marked settled here — they remain `LOCAL_QUEUED` until the Cloud Ledger confirms.
@@ -396,7 +652,7 @@ export async function enqueueMutation(
     retry_count: 0,
     created_at: Date.now(),
   };
-  await db.put('outbox', record);
+  await saveRecord(db, record);
   notify({ type: 'OUTBOX_CHANGED' });
 
   await registerBackgroundSync();
@@ -412,7 +668,8 @@ let retryTimer: ReturnType<typeof setTimeout> | null = null;
 
 function scheduleRetry(retryCount: number): void {
   if (retryTimer !== null) return;
-  const delay = Math.min(30_000, 1_000 * 2 ** Math.min(retryCount, 5));
+  const base = Math.min(30_000, 1_000 * 2 ** Math.min(retryCount, 5));
+  const delay = Math.round(base * (0.5 + Math.random() * 0.5));
   retryTimer = setTimeout(() => {
     retryTimer = null;
     void flushOutbox();
@@ -420,9 +677,10 @@ function scheduleRetry(retryCount: number): void {
 }
 
 async function postMutation(item: OutboxMutation): Promise<MutationResult> {
+  if (config.requireAuth && !config.authToken) throw new AuthConfigError();
   const res = await config.fetchImpl(config.mutationsUrl, {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: authHeaders({ 'content-type': 'application/json' }),
     body: JSON.stringify({
       idempotency_key: item.idempotency_key,
       kind: item.kind,
@@ -435,9 +693,63 @@ async function postMutation(item: OutboxMutation): Promise<MutationResult> {
   return (await res.json()) as MutationResult;
 }
 
+/** True only for genuine validation conflicts; auth/rate-limit/transient codes retry (WEB-15). */
+function isPermanentConflict(error: unknown): boolean {
+  if (error instanceof AuthConfigError) return true;
+  if (error instanceof HttpStatusError) return [400, 409, 422].includes(error.status);
+  return false;
+}
+
+/** Atomic outbox write + cursor advance in a single transaction (WEB-14). */
+async function confirmMutation(
+  db: IDBPDatabase<FurlPayDB>,
+  item: OutboxMutation,
+  result: MutationResult,
+): Promise<void> {
+  const stored = await sealForStorage({ ...item, state: 'CLOUD_CONFIRMED' });
+  const tx = db.transaction(['outbox', 'meta'], 'readwrite');
+  await tx.objectStore('outbox').put(stored);
+  await tx.objectStore('meta').put(result.seq, LAST_SEQ_KEY);
+  await tx.objectStore('meta').put(Date.now(), LAST_SYNCED_AT_KEY);
+  await tx.done;
+}
+
+const OUTBOX_MAX_RECORDS = 500;
+const CONFIRMED_TTL_MS = 24 * 60 * 60 * 1000;
+
+/** Delete aged CLOUD_CONFIRMED rows and enforce the store cap (WEB-06). */
+async function pruneOutbox(db: IDBPDatabase<FurlPayDB>): Promise<void> {
+  const all = await db.getAll('outbox');
+  if (all.length === 0) return;
+  const now = Date.now();
+  const tx = db.transaction('outbox', 'readwrite');
+  const store = tx.objectStore('outbox');
+  const survivors: OutboxMutation[] = [];
+  for (const record of all) {
+    if (record.state === 'CLOUD_CONFIRMED' && now - record.created_at > CONFIRMED_TTL_MS) {
+      await store.delete(record.idempotency_key);
+    } else {
+      survivors.push(record);
+    }
+  }
+  if (survivors.length > OUTBOX_MAX_RECORDS) {
+    const removable = survivors
+      .filter((r) => r.state === 'CLOUD_CONFIRMED' || r.state === 'CONFLICT')
+      .sort((a, b) => a.created_at - b.created_at);
+    let excess = survivors.length - OUTBOX_MAX_RECORDS;
+    for (const record of removable) {
+      if (excess <= 0) break;
+      await store.delete(record.idempotency_key);
+      excess -= 1;
+    }
+  }
+  await tx.done;
+}
+
 /**
- * Drain the outbox to the Sync Coordinator. Serialized by the Web Lock; retries with
- * exponential backoff on network/5xx failure; 4xx moves the item to `CONFLICT`.
+ * Drain the outbox to the Sync Coordinator. Serialized by the Web Lock; marks the row
+ * `SYNCING` (persisted) before upload; retries with jittered exponential backoff on
+ * network/5xx/transient-4xx failure; true validation 4xx moves the item to `CONFLICT`.
  */
 export async function flushOutbox(): Promise<FlushResult> {
   if (!isOnline()) return { attempted: 0, confirmed: 0 };
@@ -450,34 +762,58 @@ export async function flushOutbox(): Promise<FlushResult> {
       .sort((a, b) => a.created_at - b.created_at);
 
     let confirmed = 0;
-    for (const item of pending) {
+    for (const raw of pending) {
+      const item = await openPayload(raw);
+      // WEB-12: persist the intermediate "Relayed to Cloud Ledger" state.
+      item.state = 'SYNCING';
+      await saveRecord(db, item);
+      notify({ type: 'OUTBOX_CHANGED' });
       try {
         const result = await postMutation(item);
-        item.state = 'CLOUD_CONFIRMED';
-        await db.put('outbox', item);
-        await setLastSeq(result.seq);
+        await confirmMutation(db, item, result);
         confirmed += 1;
         notify({ type: 'OUTBOX_CHANGED' });
       } catch (error) {
-        if (error instanceof HttpStatusError && error.status >= 400 && error.status < 500) {
+        if (isPermanentConflict(error)) {
           item.state = 'CONFLICT';
-          await db.put('outbox', item);
+          item.last_error = error instanceof Error ? error.message : String(error);
+          await saveRecord(db, item);
           notify({ type: 'OUTBOX_CHANGED' });
           continue;
         }
-        // Network failure or 5xx: keep queued and back off.
+        // Network failure, 5xx or transient 4xx: keep queued and back off.
         item.state = 'LOCAL_QUEUED';
         item.retry_count += 1;
-        await db.put('outbox', item);
+        item.last_error = error instanceof Error ? error.message : String(error);
+        await saveRecord(db, item);
         notify({ type: 'OUTBOX_CHANGED' });
         scheduleRetry(item.retry_count);
         break;
       }
     }
 
+    await pruneOutbox(db);
     if (confirmed > 0) notify({ type: 'SYNC_COMPLETED', confirmed });
     return { attempted: pending.length, confirmed };
   });
+}
+
+/** Re-queue a CONFLICT row for another upload attempt (audit gap: resolve action). */
+export async function retryMutation(idempotencyKey: string): Promise<void> {
+  const db = await getDb();
+  const record = await db.get('outbox', idempotencyKey);
+  if (!record || record.state !== 'CONFLICT') return;
+  const { last_error: _drop, ...rest } = record;
+  await saveRecord(db, { ...rest, state: 'LOCAL_QUEUED', retry_count: 0 });
+  notify({ type: 'OUTBOX_CHANGED' });
+  if (isOnline()) void flushOutbox();
+}
+
+/** Discard a CONFLICT row the user has reviewed and rejected (audit gap). */
+export async function discardMutation(idempotencyKey: string): Promise<void> {
+  const db = await getDb();
+  await db.delete('outbox', idempotencyKey);
+  notify({ type: 'OUTBOX_CHANGED' });
 }
 
 export async function getPendingCount(): Promise<number> {
@@ -486,16 +822,22 @@ export async function getPendingCount(): Promise<number> {
   return all.filter((m) => m.state === 'LOCAL_QUEUED' || m.state === 'SYNCING').length;
 }
 
-export async function getSnapshot(): Promise<SyncSnapshot> {
+const SNAPSHOT_DEFAULT_LIMIT = 200;
+
+export async function getSnapshot(options: SnapshotOptions = {}): Promise<SyncSnapshot> {
   const db = await getDb();
+  await pruneOutbox(db);
   const all = await db.getAll('outbox');
   all.sort((a, b) => b.created_at - a.created_at);
+  const offset = Math.max(0, options.offset ?? 0);
+  const limit = Math.max(1, options.limit ?? SNAPSHOT_DEFAULT_LIMIT);
+  const page = await Promise.all(all.slice(offset, offset + limit).map(openPayload));
   return {
     pendingCount: all.filter((m) => m.state === 'LOCAL_QUEUED' || m.state === 'SYNCING').length,
     conflictCount: all.filter((m) => m.state === 'CONFLICT').length,
     lastSeq: await getLastSeq(),
     lastSyncedAt: await getLastSyncedAt(),
-    outbox: all,
+    outbox: page,
   };
 }
 
@@ -538,12 +880,20 @@ export function describePlaneState(
  * WebSocket sync session (SYNC_HELLO / SYNC_DELTAS / SYNC_CAUGHT_UP / MUTATION_ACK / SYNC_EVENT_LIVE)
  * ------------------------------------------------------------------------------------------ */
 
+export interface SocketStatus {
+  connected: boolean;
+  /** Populated when the socket gave up reconnecting or the handshake was rejected. */
+  error?: string;
+  /** True once the bounded reconnect budget is exhausted and a manual retry is required. */
+  reconnectExhausted: boolean;
+}
+
 export interface SyncSocketHandlers {
   onDeltas?(events: SyncEvent[], headSeq: number): void;
   onCaughtUp?(headSeq: number): void;
   onAck?(ack: { idempotency_key: string; seq: number; authoritative: boolean }): void;
   onLive?(event: SyncEvent): void;
-  onStatusChange?(connected: boolean, error?: string): void;
+  onStatusChange?(status: SocketStatus): void;
 }
 
 export interface SyncSocketOptions {
@@ -552,12 +902,17 @@ export interface SyncSocketOptions {
   role?: string;
 }
 
+/** Bounded reconnect budget before requiring a manual retry (WEB-13). */
+const MAX_RECONNECT_ATTEMPTS = 8;
+const MAX_RECONNECT_DELAY_MS = 30_000;
+
 /** Continuous sync session against `wss://edge.furlpay.example/api/v1/sync`. */
 export class FurlPaySyncSocket {
   private ws: WebSocket | null = null;
   private closedByUser = false;
   private reconnectAttempts = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private reconnectExhausted = false;
   private lastSeq = 0;
   private headSeq = 0;
 
@@ -572,13 +927,22 @@ export class FurlPaySyncSocket {
 
   async connect(): Promise<void> {
     this.closedByUser = false;
+    this.reconnectExhausted = false;
     this.lastSeq = await getLastSeq();
     if (typeof WebSocket === 'undefined') return;
     this.open();
   }
 
-  push(mutation: MutationEnvelope): void {
-    this.send({ type: 'MUTATION_PUSH', ...mutation });
+  /** Manual reconnect after the bounded budget is exhausted (WEB-13). */
+  retry(): void {
+    this.reconnectExhausted = false;
+    this.reconnectAttempts = 0;
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    if (typeof WebSocket === 'undefined') return;
+    this.open();
   }
 
   close(): void {
@@ -605,17 +969,22 @@ export class FurlPaySyncSocket {
     const ws = this.ws;
     ws.onopen = () => {
       this.reconnectAttempts = 0;
-      this.handlers.onStatusChange?.(true);
+      this.reconnectExhausted = false;
+      this.handlers.onStatusChange?.({ connected: true, reconnectExhausted: false });
       this.send({
         type: 'SYNC_HELLO',
         node_id: this.options.nodeId ?? config.originNode,
         role: this.options.role ?? config.role,
         last_seq: this.lastSeq,
+        token: config.authToken || undefined,
       });
     };
     ws.onmessage = (event: MessageEvent) => this.dispatch(event.data);
     ws.onclose = () => {
-      this.handlers.onStatusChange?.(false);
+      this.handlers.onStatusChange?.({
+        connected: false,
+        reconnectExhausted: this.reconnectExhausted,
+      });
       if (!this.closedByUser) this.scheduleReconnect();
     };
     ws.onerror = () => {
@@ -625,35 +994,41 @@ export class FurlPaySyncSocket {
 
   private dispatch(raw: unknown): void {
     if (typeof raw !== 'string') return;
-    let msg: SyncEnvelope;
+    let parsed: unknown;
     try {
-      msg = JSON.parse(raw) as SyncEnvelope;
+      parsed = JSON.parse(raw);
     } catch {
       return;
     }
-    switch (msg.type) {
-      case 'SYNC_DELTAS': {
-        this.headSeq = msg.head_seq;
-        const last = msg.events[msg.events.length - 1];
-        if (last) this.lastSeq = Math.max(this.lastSeq, last.seq);
-        this.handlers.onDeltas?.(msg.events, msg.head_seq);
-        if (this.lastSeq >= this.headSeq) this.handlers.onCaughtUp?.(this.headSeq);
-        break;
+    if (!isSyncEnvelope(parsed)) return;
+    const msg = parsed;
+    try {
+      switch (msg.type) {
+        case 'SYNC_DELTAS': {
+          this.headSeq = msg.head_seq;
+          const last = msg.events[msg.events.length - 1];
+          if (last) this.lastSeq = Math.max(this.lastSeq, last.seq);
+          this.handlers.onDeltas?.(msg.events, msg.head_seq);
+          if (this.lastSeq >= this.headSeq) this.handlers.onCaughtUp?.(this.headSeq);
+          break;
+        }
+        case 'SYNC_CAUGHT_UP':
+          this.headSeq = msg.head_seq;
+          this.lastSeq = Math.max(this.lastSeq, msg.head_seq);
+          this.handlers.onCaughtUp?.(msg.head_seq);
+          break;
+        case 'MUTATION_ACK':
+          this.handlers.onAck?.(msg);
+          break;
+        case 'SYNC_EVENT_LIVE':
+          this.lastSeq = Math.max(this.lastSeq, msg.event.seq);
+          this.handlers.onLive?.(msg.event);
+          break;
+        default:
+          break;
       }
-      case 'SYNC_CAUGHT_UP':
-        this.headSeq = msg.head_seq;
-        this.lastSeq = Math.max(this.lastSeq, msg.head_seq);
-        this.handlers.onCaughtUp?.(msg.head_seq);
-        break;
-      case 'MUTATION_ACK':
-        this.handlers.onAck?.(msg);
-        break;
-      case 'SYNC_EVENT_LIVE':
-        this.lastSeq = Math.max(this.lastSeq, msg.event.seq);
-        this.handlers.onLive?.(msg.event);
-        break;
-      default:
-        break;
+    } catch {
+      /* a malformed envelope must never break the socket */
     }
   }
 
@@ -664,8 +1039,18 @@ export class FurlPaySyncSocket {
   }
 
   private scheduleReconnect(): void {
-    if (this.reconnectTimer !== null) return;
-    const delay = Math.min(30_000, 1_000 * 2 ** Math.min(this.reconnectAttempts, 5));
+    if (this.reconnectTimer !== null || this.closedByUser) return;
+    if (this.reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) {
+      this.reconnectExhausted = true;
+      this.handlers.onStatusChange?.({
+        connected: false,
+        error: 'reconnect-exhausted',
+        reconnectExhausted: true,
+      });
+      return;
+    }
+    const base = Math.min(MAX_RECONNECT_DELAY_MS, 1_000 * 2 ** Math.min(this.reconnectAttempts, 5));
+    const delay = Math.round(base * (0.5 + Math.random() * 0.5)); // jitter
     this.reconnectAttempts += 1;
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;

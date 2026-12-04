@@ -15,9 +15,7 @@ use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use crate::metrics::Transport;
 use crate::resolver::AuthoritativeResolver;
 use crate::store::DnsStore;
-use crate::wire::{
-    self, Header, Message, RData, ResourceRecord, RCODE_FORMERR, RCODE_NOTIMP,
-};
+use crate::wire::{self, Header, Message, RData, ResourceRecord, RCODE_FORMERR, RCODE_NOTIMP};
 
 /// Largest client datagram we will read.
 const MAX_UDP_REQUEST: usize = 4096;
@@ -33,6 +31,30 @@ const MAX_TCP_CONNECTIONS: usize = 128;
 /// How long a TCP connection may sit idle before it is closed.
 const TCP_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum RateKey {
+    V4(Ipv4Addr),
+    /// Bucket IPv6 sources per /64 prefix so unrelated IPv6 clients do not
+    /// share a single global bucket while /64 floods remain bounded.
+    V6Prefix(u64),
+}
+
+impl From<IpAddr> for RateKey {
+    fn from(ip: IpAddr) -> Self {
+        match ip {
+            IpAddr::V4(v4) => Self::V4(v4),
+            IpAddr::V6(v6) => {
+                let segments = v6.segments();
+                let prefix = ((segments[0] as u64) << 48)
+                    | ((segments[1] as u64) << 32)
+                    | ((segments[2] as u64) << 16)
+                    | (segments[3] as u64);
+                Self::V6Prefix(prefix)
+            }
+        }
+    }
+}
+
 /// A per-client-address rate limiter.
 ///
 /// The authority is publicly reachable and answers without a credential, so
@@ -41,7 +63,7 @@ const TCP_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30)
 /// passes, so the map cannot grow without bound either.
 #[derive(Debug, Default)]
 struct RateLimiter {
-    windows: std::sync::Mutex<std::collections::HashMap<Ipv4Addr, (Instant, u32)>>,
+    windows: std::sync::Mutex<std::collections::HashMap<RateKey, (Instant, u32)>>,
 }
 
 impl RateLimiter {
@@ -49,18 +71,21 @@ impl RateLimiter {
         Self::default()
     }
 
+    /// Whether the client peer IP may make one more query.
+    fn allow_peer(&self, peer: IpAddr) -> bool {
+        self.allow_key(RateKey::from(peer))
+    }
+
     /// Whether the client may make one more query.
+    #[allow(dead_code)]
     fn allow(&self, client: Option<Ipv4Addr>) -> bool {
         match client {
-            Some(address) => self.allow_address(address),
-            // A client the server cannot place (an IPv6 peer) shares the
-            // budget of the unknown bucket rather than getting an unlimited
-            // one.
-            None => self.allow_address(Ipv4Addr::UNSPECIFIED),
+            Some(address) => self.allow_key(RateKey::V4(address)),
+            None => self.allow_key(RateKey::V4(Ipv4Addr::UNSPECIFIED)),
         }
     }
 
-    fn allow_address(&self, address: Ipv4Addr) -> bool {
+    fn allow_key(&self, address: RateKey) -> bool {
         let mut windows = self.windows.lock().expect("rate limiter mutex poisoned");
         let now = Instant::now();
         let entry = windows.entry(address).or_insert((now, 0));
@@ -78,7 +103,9 @@ impl RateLimiter {
     fn sweep(&self) {
         let mut windows = self.windows.lock().expect("rate limiter mutex poisoned");
         let now = Instant::now();
-        windows.retain(|_, (started, _)| now.duration_since(*started) < std::time::Duration::from_secs(10));
+        windows.retain(|_, (started, _)| {
+            now.duration_since(*started) < std::time::Duration::from_secs(10)
+        });
     }
 }
 
@@ -102,7 +129,11 @@ pub async fn answer<S: DnsStore + 'static>(
     // RFC 6891 §6.1.1: a responder that understands EDNS must include an OPT in
     // its reply whenever the request carried one. We advertise our own UDP
     // payload size and echo no options.
-    if query.additionals.iter().any(|rr| rr.rtype == wire::TYPE_OPT) {
+    if query
+        .additionals
+        .iter()
+        .any(|rr| rr.rtype == wire::TYPE_OPT)
+    {
         response.additionals.push(edns_response_opt());
     }
 
@@ -160,14 +191,20 @@ pub fn encode_limited(response: &Message, limit: usize) -> (Vec<u8>, bool) {
     // RFC 6891 §6.1.1: a responder that understands EDNS must include an OPT
     // in its reply whenever the request carried one — including in the
     // truncated reply, which is the one the client acts on.
-    truncated.additionals.retain(|rr| rr.rtype == wire::TYPE_OPT);
+    truncated
+        .additionals
+        .retain(|rr| rr.rtype == wire::TYPE_OPT);
     truncated.header.flags |= 0x0200; // TC
     (truncated.encode().unwrap_or_default(), true)
 }
 
 /// The largest UDP response this client is willing to receive.
 fn udp_limit(query: &Message) -> usize {
-    if query.additionals.iter().any(|rr| rr.rtype == wire::TYPE_OPT) {
+    if query
+        .additionals
+        .iter()
+        .any(|rr| rr.rtype == wire::TYPE_OPT)
+    {
         EDNS_UDP_RESPONSE_LIMIT
     } else {
         UDP_RESPONSE_LIMIT
@@ -200,7 +237,7 @@ pub async fn serve_udp<S: DnsStore + 'static>(
         };
         // A client that exceeds its budget is dropped rather than answered:
         // an unanswered query costs the client, a SERVFAIL costs the server.
-        if !limiter.allow(client_of(peer)) {
+        if !limiter.allow_peer(peer.ip()) {
             tracing::debug!(%peer, "dropping a query over the rate limit");
             continue;
         }
@@ -298,11 +335,12 @@ async fn handle_tcp<S: DnsStore + 'static>(
                 return Ok(());
             }
         }
-        if !limiter.allow(client) {
+        if !limiter.allow_peer(peer.ip()) {
             // Over the budget: the connection is dropped rather than answered.
             tracing::debug!(%peer, "dropping a tcp query over the rate limit");
             return Ok(());
         }
+        limiter.sweep();
         let query = match Message::parse(&frame) {
             Ok(query) => query,
             Err(error) => {
@@ -318,7 +356,9 @@ async fn handle_tcp<S: DnsStore + 'static>(
         if was_truncated {
             metrics.record_truncated();
         }
-        stream.write_all(&(bytes.len() as u16).to_be_bytes()).await?;
+        stream
+            .write_all(&(bytes.len() as u16).to_be_bytes())
+            .await?;
         stream.write_all(&bytes).await?;
     }
 }
@@ -348,11 +388,22 @@ mod tests {
 
     async fn resolver() -> Arc<AuthoritativeResolver<MemoryStore>> {
         let store = Arc::new(MemoryStore::new());
-        store.create_zone(Zone::new("furlpay.com", "owner")).await.unwrap();
+        store
+            .create_zone(Zone::new("furlpay.com", "owner"))
+            .await
+            .unwrap();
         store
             .put_record(
-                Record::new("furlpay.com", "@", RecordType::A, "203.0.113.10", 300, None, false)
-                    .unwrap(),
+                Record::new(
+                    "furlpay.com",
+                    "@",
+                    RecordType::A,
+                    "203.0.113.10",
+                    300,
+                    None,
+                    false,
+                )
+                .unwrap(),
             )
             .await
             .unwrap();
@@ -407,7 +458,10 @@ mod tests {
         query.header.flags = 0x2800; // opcode 5
         let response = answer(&resolver, &query, None).await;
         assert_eq!(response.header.rcode(), RCODE_NOTIMP);
-        assert!(!response.header.authoritative(), "NOTIMP must not claim authority");
+        assert!(
+            !response.header.authoritative(),
+            "NOTIMP must not claim authority"
+        );
     }
 
     #[tokio::test]
@@ -417,7 +471,10 @@ mod tests {
         query.questions.push(Question::new("example.org", TYPE_A));
         let response = answer(&resolver, &query, None).await;
         assert_eq!(response.header.rcode(), wire::RCODE_REFUSED);
-        assert!(!response.header.authoritative(), "we are not authoritative for example.org");
+        assert!(
+            !response.header.authoritative(),
+            "we are not authoritative for example.org"
+        );
     }
 
     #[tokio::test]
@@ -433,9 +490,16 @@ mod tests {
             rdata: RData::Raw(Vec::new()),
         });
         let response = answer(&resolver, &query, None).await;
-        assert_eq!(response.additionals.len(), 1, "an EDNS reply must carry an OPT");
+        assert_eq!(
+            response.additionals.len(),
+            1,
+            "an EDNS reply must carry an OPT"
+        );
         assert_eq!(response.additionals[0].rtype, wire::TYPE_OPT);
-        assert_eq!(response.additionals[0].class, EDNS_UDP_RESPONSE_LIMIT as u16);
+        assert_eq!(
+            response.additionals[0].class,
+            EDNS_UDP_RESPONSE_LIMIT as u16
+        );
         // It survives a re-encode/parse round trip.
         let parsed = Message::parse(&response.encode().unwrap()).unwrap();
         assert_eq!(parsed.additionals.len(), 1);
@@ -444,7 +508,10 @@ mod tests {
         let mut plain = Message::new(10);
         plain.questions.push(Question::new("furlpay.com", TYPE_A));
         let response = answer(&resolver, &plain, None).await;
-        assert!(response.additionals.is_empty(), "a non-EDNS query gets no OPT");
+        assert!(
+            response.additionals.is_empty(),
+            "a non-EDNS query gets no OPT"
+        );
     }
 
     #[test]
@@ -454,7 +521,9 @@ mod tests {
         // reply, which is the one the client acts on.
         let mut response = Message::new(1);
         response.header.set_response();
-        response.questions.push(Question::new("furlpay.com", TYPE_A));
+        response
+            .questions
+            .push(Question::new("furlpay.com", TYPE_A));
         response.additionals.push(ResourceRecord {
             name: String::new(),
             rtype: wire::TYPE_OPT,
@@ -475,7 +544,11 @@ mod tests {
         let parsed = Message::parse(&bytes).unwrap();
         assert!(parsed.header.truncated());
         assert!(parsed.answers.is_empty());
-        assert_eq!(parsed.additionals.len(), 1, "the OPT must survive the truncation");
+        assert_eq!(
+            parsed.additionals.len(),
+            1,
+            "the OPT must survive the truncation"
+        );
         assert_eq!(parsed.additionals[0].rtype, wire::TYPE_OPT);
     }
 
@@ -484,17 +557,32 @@ mod tests {
         let limiter = RateLimiter::new();
         let client: std::net::Ipv4Addr = "203.0.113.7".parse().unwrap();
         for _ in 0..RATE_LIMIT_PER_SECOND {
-            assert!(limiter.allow(Some(client)), "the budget allows its first requests");
+            assert!(
+                limiter.allow(Some(client)),
+                "the budget allows its first requests"
+            );
         }
         assert!(!limiter.allow(Some(client)), "the budget is exhausted");
         // Another client is unaffected: the budget is per address.
         assert!(limiter.allow(Some("203.0.113.8".parse().unwrap())));
+
+        // Unrelated IPv6 prefixes must also receive isolated rate buckets.
+        let v6_a: IpAddr = "2001:db8:1::10".parse().unwrap();
+        let v6_b: IpAddr = "2001:db8:2::10".parse().unwrap();
+        for _ in 0..RATE_LIMIT_PER_SECOND {
+            assert!(limiter.allow_peer(v6_a));
+        }
+        assert!(!limiter.allow_peer(v6_a));
+        assert!(limiter.allow_peer(v6_b));
     }
 
     #[tokio::test]
-    async fn truncates_only_when_over_the_limit() {        let mut response = Message::new(1);
+    async fn truncates_only_when_over_the_limit() {
+        let mut response = Message::new(1);
         response.header.set_response();
-        response.questions.push(Question::new("furlpay.com", TYPE_A));
+        response
+            .questions
+            .push(Question::new("furlpay.com", TYPE_A));
         for octet in 1..=40u8 {
             response.answers.push(ResourceRecord::new(
                 &format!("n{octet}.furlpay.com"),
@@ -545,7 +633,10 @@ mod tests {
         query.header = Header::new_query(0xBEEF, true);
         query.questions.push(Question::new("furlpay.com", TYPE_A));
         let wire_bytes = query.encode().expect("encode");
-        client.send_to(&wire_bytes, server_addr).await.expect("send");
+        client
+            .send_to(&wire_bytes, server_addr)
+            .await
+            .expect("send");
 
         let mut buf = [0u8; 512];
         let (len, _) = tokio::time::timeout(

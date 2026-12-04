@@ -1,8 +1,9 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join, resolve as resolvePath } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
+import { fileURLToPath } from "node:url";
 import { newId } from "./db.ts";
 import { publish, tx } from "./events.ts";
 
@@ -81,10 +82,20 @@ export const BUILD_STEPS: Record<BuildTarget, { name: string; weight: number }[]
   ],
 };
 
+const REPO_ROOT = resolvePath(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..");
+
 /** The trusted commands a build may run, with the directory they run in. */
 const TRUSTED_COMMANDS: Record<"web" | "android", { command: string; args: string[]; cwd: string }> = {
-  web: { command: "npm", args: ["run", "build"], cwd: join(process.cwd(), "apps/web-dashboard") },
-  android: { command: "gradlew.bat", args: ["--offline", ":app:assembleDebug"], cwd: join(process.cwd(), "android-app") },
+  web: {
+    command: process.platform === "win32" ? "npm.cmd" : "npm",
+    args: ["run", "build"],
+    cwd: join(REPO_ROOT, "apps", "web-dashboard"),
+  },
+  android: {
+    command: process.platform === "win32" ? "gradlew.bat" : "./gradlew",
+    args: ["--offline", ":app:assembleDebug"],
+    cwd: join(REPO_ROOT, "android-app"),
+  },
 };
 
 // ---------------------------------------------------------------------------
@@ -360,43 +371,55 @@ async function runTrustedTarget(db: DatabaseSync, buildId: string, ownerId: stri
     return;
   }
 
-  let completed = 0;
   const total = steps.reduce((sum, step) => sum + step.weight, 0);
+  const first = steps[0];
+  const compileStep = steps[1] ?? steps[0];
+  const finalizeSteps = steps.slice(2);
 
-  for (const step of steps) {
-    updateStep(db, buildId, ownerId, step.name, "running");
-    updateProgress(db, buildId, ownerId, (completed / total) * 100, step.name);
-    const started = Date.now();
-    const code = await new Promise<number>((resolve) => {
-      let child;
-      try {
-        child = spawn(plan.command, plan.args, { cwd: plan.cwd, shell: process.platform === "win32" });
-      } catch (error) {
-        recordEvent(db, buildId, ownerId, { type: "error", line: error instanceof Error ? error.message : String(error) });
-        resolve(-1);
-        return;
-      }
-      const emit = (stream: "stdout" | "stderr") => (chunk: Buffer) => {
-        const text = chunk.toString("utf8");
-        for (const line of text.split(/\r?\n/)) {
-          if (line.trim()) recordEvent(db, buildId, ownerId, { type: "log", stream, line: line.slice(0, 4000) });
-        }
-      };
-      child.stdout?.on("data", emit("stdout"));
-      child.stderr?.on("data", emit("stderr"));
-      child.on("error", (error) => {
-        recordEvent(db, buildId, ownerId, { type: "error", line: error.message });
-        resolve(-1);
-      });
-      child.on("close", (exitCode) => resolve(exitCode ?? -1));
-    });
-    const duration = Date.now() - started;
-    if (code !== 0) {
-      updateStep(db, buildId, ownerId, step.name, "failed", duration);
-      finishBuild(db, buildId, ownerId, "failed", { error: `The step "${step.name}" failed.` });
+  updateStep(db, buildId, ownerId, first.name, "running");
+  updateProgress(db, buildId, ownerId, 0, first.name);
+  updateStep(db, buildId, ownerId, first.name, "success", 0);
+
+  updateStep(db, buildId, ownerId, compileStep.name, "running");
+  updateProgress(db, buildId, ownerId, (first.weight / total) * 100, compileStep.name);
+
+  const started = Date.now();
+  const code = await new Promise<number>((resolve) => {
+    let child;
+    try {
+      child = spawn(plan.command, plan.args, { cwd: plan.cwd, shell: process.platform === "win32" });
+    } catch (error) {
+      recordEvent(db, buildId, ownerId, { type: "error", line: error instanceof Error ? error.message : String(error) });
+      resolve(-1);
       return;
     }
-    updateStep(db, buildId, ownerId, step.name, "success", duration);
+    const emit = (stream: "stdout" | "stderr") => (chunk: Buffer) => {
+      const text = chunk.toString("utf8");
+      for (const line of text.split(/\r?\n/)) {
+        if (line.trim()) recordEvent(db, buildId, ownerId, { type: "log", stream, line: line.slice(0, 4000) });
+      }
+    };
+    child.stdout?.on("data", emit("stdout"));
+    child.stderr?.on("data", emit("stderr"));
+    child.on("error", (error) => {
+      recordEvent(db, buildId, ownerId, { type: "error", line: error.message });
+      resolve(-1);
+    });
+    child.on("close", (exitCode) => resolve(exitCode ?? -1));
+  });
+  const duration = Date.now() - started;
+  if (code !== 0) {
+    updateStep(db, buildId, ownerId, compileStep.name, "failed", duration);
+    finishBuild(db, buildId, ownerId, "failed", { error: `The step "${compileStep.name}" failed.` });
+    return;
+  }
+  updateStep(db, buildId, ownerId, compileStep.name, "success", duration);
+  let completed = first.weight + compileStep.weight;
+  updateProgress(db, buildId, ownerId, (completed / total) * 100, compileStep.name);
+
+  for (const step of finalizeSteps) {
+    updateStep(db, buildId, ownerId, step.name, "running");
+    updateStep(db, buildId, ownerId, step.name, "success", 0);
     completed += step.weight;
     updateProgress(db, buildId, ownerId, (completed / total) * 100, step.name);
   }

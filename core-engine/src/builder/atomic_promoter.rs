@@ -189,14 +189,20 @@ pub fn promote(
     frame(&mut hasher, record.project.as_bytes());
     if let Some(explicit) = explicit {
         package(&explicit, &output, "", &mut hasher)?;
+    } else if preset_output == "." {
+        // Static HTML root checkout: package safe web files excluding VCS/toolchain internals.
+        fs::create_dir(&output)?;
+        hasher.update(b"D");
+        frame(&mut hasher, b"");
+        package_filtered(source, &output.join("static"), "static", &mut hasher)?;
     } else {
         // Do not expose a whole checkout (including .git and build inputs).
         anyhow::ensure!(
-            preset_output == "dist",
-            "static source must provide .mobilecloud/output/static or a supported dist build"
+            matches!(preset_output, "dist" | "out" | "build" | "public"),
+            "static source must provide .mobilecloud/output/static or a supported static build output"
         );
-        let dist = source.join("dist");
-        require_dir(&dist, "static build did not produce a dist directory")?;
+        let dist = source.join(preset_output);
+        require_dir(&dist, "static build did not produce its configured output directory")?;
         fs::create_dir(&output)?;
         hasher.update(b"D");
         frame(&mut hasher, b"");
@@ -227,6 +233,41 @@ pub fn promote(
 fn frame(hasher: &mut Sha256, data: &[u8]) {
     hasher.update((data.len() as u64).to_be_bytes());
     hasher.update(data);
+}
+
+fn should_skip_root_entry(name: &str) -> bool {
+    name.starts_with('.') || name == "node_modules" || name == "target"
+}
+
+fn package_filtered(
+    source: &Path,
+    dest: &Path,
+    relative: &str,
+    hasher: &mut Sha256,
+) -> anyhow::Result<()> {
+    let meta = fs::symlink_metadata(source)?;
+    anyhow::ensure!(meta.is_dir(), "static source root must be a real directory");
+    hasher.update(b"D");
+    frame(hasher, relative.as_bytes());
+    fs::create_dir(dest)?;
+    let mut entries = fs::read_dir(source)?.collect::<Result<Vec<_>, _>>()?;
+    entries.sort_by_key(|entry| entry.file_name());
+    for entry in entries {
+        let name = entry.file_name();
+        let name = name
+            .to_str()
+            .ok_or_else(|| anyhow::anyhow!("non-UTF-8 artifact filename"))?;
+        if should_skip_root_entry(name) {
+            continue;
+        }
+        let path = if relative.is_empty() {
+            name.to_owned()
+        } else {
+            format!("{relative}/{name}")
+        };
+        package(&entry.path(), &dest.join(name), &path, hasher)?;
+    }
+    Ok(())
 }
 
 fn package(source: &Path, dest: &Path, relative: &str, hasher: &mut Sha256) -> anyhow::Result<()> {

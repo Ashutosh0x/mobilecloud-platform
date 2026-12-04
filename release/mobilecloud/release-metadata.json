@@ -1,0 +1,33 @@
+﻿{
+    "product":  "MobileCloud Windows Node",
+    "version":  "1.0.0",
+    "buildDateUtc":  "2026-12-04T04:37:12.0836746Z",
+    "platform":  "windows-x64",
+    "installer":  "NSIS 3.x (uninstaller included)",
+    "supervisorBinary":  "mobilecloud-supervisor.exe",
+    "cliBinary":  "mobilecloudctl.exe",
+    "serviceName":  "MobileCloudSupervisor",
+    "serviceStartType":  "delayed-auto",
+    "recoveryActions":  [
+                            "restart/5000",
+                            "restart/15000",
+                            "restart/30000",
+                            "restart/60000"
+                        ],
+    "codeSigning":  "NOT SIGNED - no Authenticode certificate was available on the build host. See docs/WINDOWS_INSTALLATION.md for the signing procedure.",
+    "androidApk":  null,
+    "androidApkSha256":  null,
+    "androidSigning":  null,
+    "artifacts":  [
+                      {
+                          "file":  "MobileCloud-Setup-x64.exe",
+                          "sha256":  "450f60d53110806bfb5bd80ea4b13158b76139bac2613383b7e17455f05ac976",
+                          "bytes":  598970
+                      },
+                      {
+                          "file":  "MobileCloud-Portable-x64.zip",
+                          "sha256":  "dfdd2ab7efe1c0529c70f8e8f4314728a30f94e4c8bd3fcb8d237378aeaaa5ef",
+                          "bytes":  948414
+                      }
+                  ]
+}

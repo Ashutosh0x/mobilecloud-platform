@@ -333,8 +333,31 @@ function fromUnits(units: bigint): string {
   return `${negative ? "-" : ""}${whole}${fraction ? `.${fraction}` : ""}`;
 }
 
-async function read(req: Request): Promise<Record<string, unknown>> {
-  const value = await req.json().catch(() => null);
+async function read(req: Request, maxBytes = 256 * 1024): Promise<Record<string, unknown>> {
+  if (Number(req.headers.get("content-length")) > maxBytes) {
+    throw Object.assign(new Error("Request body is too large"), { status: 413 });
+  }
+  const reader = req.body?.getReader();
+  const chunks: Uint8Array[] = [];
+  let length = 0;
+  if (reader) {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      length += value.byteLength;
+      if (length > maxBytes) {
+        void reader.cancel().catch(() => undefined);
+        throw Object.assign(new Error("Request body is too large"), { status: 413 });
+      }
+      chunks.push(value);
+    }
+  }
+  let value: unknown = null;
+  try {
+    value = JSON.parse(Buffer.concat(chunks, length).toString("utf8"));
+  } catch {
+    value = null;
+  }
   if (!value || typeof value !== "object" || Array.isArray(value)) throw Object.assign(new Error("JSON body is required"), { status: 400 });
   return value as Record<string, unknown>;
 }

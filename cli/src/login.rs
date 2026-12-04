@@ -45,9 +45,14 @@ pub struct Tokens {
 /// Runs the Device Authorization Grant (RFC 8628).
 pub fn device(api: &Api, scope: &str, no_browser: bool) -> Result<Profile> {
     let started = api
-        .post("oauth/device/code", None, &json!({ "client_id": CLIENT_ID, "scope": scope }))
+        .post(
+            "oauth/device/code",
+            None,
+            &json!({ "client_id": CLIENT_ID, "scope": scope }),
+        )
         .map_err(|error| explain(error, "Could not start the login"))?;
-    let code: DeviceCode = serde_json::from_value(started).context("the device code response was incomplete")?;
+    let code: DeviceCode =
+        serde_json::from_value(started).context("the device code response was incomplete")?;
 
     println!();
     println!("  Sign in to MobileCloud on another device.");
@@ -89,7 +94,8 @@ pub fn device(api: &Api, scope: &str, no_browser: bool) -> Result<Profile> {
         match api.post("oauth/token", None, &body) {
             Ok(value) => {
                 println!(" approved");
-                let tokens: Tokens = serde_json::from_value(value).context("the token response was incomplete")?;
+                let tokens: Tokens =
+                    serde_json::from_value(value).context("the token response was incomplete")?;
                 return profile_for(api, tokens);
             }
             Err(error) if error.code == "authorization_pending" => continue,
@@ -117,11 +123,16 @@ pub fn device(api: &Api, scope: &str, no_browser: bool) -> Result<Profile> {
 /// Runs the Authorization Code grant with PKCE over a loopback redirect.
 pub fn browser(api: &Api, scope: &str, no_browser: bool) -> Result<Profile> {
     let pkce = Pkce::new();
-    let listener = TcpListener::bind("127.0.0.1:0").context("could not open a local callback port")?;
-    let port = listener.local_addr().context("could not read the local callback address")?.port();
+    let listener =
+        TcpListener::bind("127.0.0.1:0").context("could not open a local callback port")?;
+    let port = listener
+        .local_addr()
+        .context("could not read the local callback address")?
+        .port();
     let redirect = format!("http://127.0.0.1:{port}/callback");
 
-    let mut url = Url::parse(&format!("{}/authorize", api.origin())).context("could not build the sign-in URL")?;
+    let mut url = Url::parse(&format!("{}/authorize", api.origin()))
+        .context("could not build the sign-in URL")?;
     url.query_pairs_mut()
         .append_pair("response_type", "code")
         .append_pair("client_id", CLIENT_ID)
@@ -156,7 +167,8 @@ pub fn browser(api: &Api, scope: &str, no_browser: bool) -> Result<Profile> {
             }),
         )
         .map_err(|error| explain(error, "Could not finish the browser login"))?;
-    let tokens: Tokens = serde_json::from_value(response).context("the token response was incomplete")?;
+    let tokens: Tokens =
+        serde_json::from_value(response).context("the token response was incomplete")?;
     profile_for(api, tokens)
 }
 
@@ -166,7 +178,12 @@ pub fn profile_for(api: &Api, tokens: Tokens) -> Result<Profile> {
         .get("auth/me", Some(&tokens.access_token))
         .map_err(|error| explain(error, "Signed in, but the account could not be read"))?;
     let user = me.get("user").cloned().unwrap_or(Value::Null);
-    let text = |key: &str| user.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
+    let text = |key: &str| {
+        user.get(key)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string()
+    };
     let user_id = text("id");
     if user_id.is_empty() {
         bail!("The server did not return an account for this sign-in.");
@@ -183,7 +200,11 @@ pub fn profile_for(api: &Api, tokens: Tokens) -> Result<Profile> {
         refresh_token: tokens.refresh_token,
         token_expires_at: now.saturating_add(tokens.expires_in.saturating_mul(1_000)),
         refresh_expires_at: now.saturating_add(REFRESH_LIFETIME_MS),
-        scope: if tokens.scope.is_empty() { "cli:full".to_string() } else { tokens.scope },
+        scope: if tokens.scope.is_empty() {
+            "cli:full".to_string()
+        } else {
+            tokens.scope
+        },
         client_type: "cli".to_string(),
         authenticated_at: now,
         token_id: me

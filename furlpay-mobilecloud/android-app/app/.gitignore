@@ -1,0 +1,13 @@
+# ---------------------------------------------------------------------------
+# Release signing material - NEVER commit.
+#
+# The dedicated release keystore (`mobilecloud-edge-release.jks`) and its
+# password file (`keystore.properties`) live in `app/keystore/`. They are
+# excluded here so that no signing secret can ever reach the repository.
+#
+# The credentials themselves are supplied to Gradle through the
+# MOBILECLOUD_KEYSTORE_FILE / MOBILECLOUD_KEYSTORE_PASSWORD /
+# MOBILECLOUD_KEY_ALIAS / MOBILECLOUD_KEY_PASSWORD environment variables
+# (or the identically named Gradle properties).
+# ---------------------------------------------------------------------------
+keystore/

@@ -66,7 +66,7 @@ than an assumption that a device stays up.
 | `control-plane/` | Implemented | `go vet` clean · **21 tests pass / 0 fail** |
 | `cloudflare/` | Implemented | `tsc` clean · **18 tests pass** |
 | `windows-node/` | Implemented | agent `tsc` clean · 6 PowerShell scripts parse OK |
-| `android-app/` | Implemented | `assembleDebug` **BUILD SUCCESSFUL** · **14 unit tests / 0 fail** |
+| `android-app/` | Implemented | `assembleDebug` + `assembleRelease` **BUILD SUCCESSFUL** (R8 + `lintVitalRelease` clean) · **67 unit tests / 0 fail** |
 | `web-app/` | Implemented | `tsc` clean · **13 tests pass** · `vite build` OK |
 
 All five subsystems are scaffolded, wired to the shared interface contract
@@ -352,6 +352,13 @@ Run these against a staging mesh before trusting the "always-on" claim.
 
 Outputs below were observed by actually running the commands, not predicted.
 
+The Android edge app and the web PWA were additionally hardened in a 2026-12-04
+audit pass (fail-closed mTLS certificate pinning, strict non-lenient frame
+decoding with a size cap, idempotent outbox ACKs, bounded recovery retries,
+non-exported boot receiver, read-only battery-settings flow, Room schema
+export + real v1→v2 migration). Both clients were re-built and re-tested after
+the change; the results below are from that verified state.
+
 | Subsystem | Command | Observed result |
 | :--- | :--- | :--- |
 | `control-plane` | `go vet ./...` | clean (no findings) |
@@ -364,7 +371,8 @@ Outputs below were observed by actually running the commands, not predicted.
 | `windows-node` | `npx tsc --noEmit` (agent) | exit 0 |
 | `windows-node` | PowerShell parse of 6 scripts | all `OK` |
 | `android-app` | `./gradlew :app:assembleDebug` | **BUILD SUCCESSFUL** (APK produced) |
-| `android-app` | `./gradlew :app:testDebugUnitTest` | **14 tests, 0 failures** (SyncDaoTest 4, WatchdogWorkerTest 2, FurlPayViewModelTest 2, SyncFramesTest 6) |
+| `android-app` | `./gradlew :app:assembleRelease` | **BUILD SUCCESSFUL** (R8 minify + `lintVitalRelease` clean; APK produced) |
+| `android-app` | `./gradlew :app:testDebugUnitTest` | **67 tests, 0 failures** (NodeStatusMigrationTest 1, SyncDaoTest 6, EdgeEndpointsTest 3, CloudEventRouterTest 7, WatchdogWorkerTest 2, DeviceSessionPolicyTest 13, SyncFramesTest 9, FurlPayViewModelTest 2, NodeStatusDerivationTest 24) |
 
 ---
 

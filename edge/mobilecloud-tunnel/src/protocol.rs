@@ -378,7 +378,14 @@ mod tests {
                 local_port: 8080,
             },
         ];
-        let sig = AuthToken::sign(&signing_key, "client-1", 1700000000, "nonce", "relay-1", &first);
+        let sig = AuthToken::sign(
+            &signing_key,
+            "client-1",
+            1700000000,
+            "nonce",
+            "relay-1",
+            &first,
+        );
         assert!(AuthToken::verify(
             &verifying_key,
             "client-1",

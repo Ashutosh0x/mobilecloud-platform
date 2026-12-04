@@ -2,8 +2,15 @@
  * FurlPay MobileCloud — Fleet Ops console data layer.
  *
  * Node health is read from the edge health endpoint; the maintenance "Drain PC Node"
- * action calls the Windows PC agent directly (Report §5.2).
+ * action calls the Windows PC agent directly (Report §5.2). Endpoints come from the
+ * shared environment configuration (`src/config.ts`).
  */
+
+import {
+  EDGE_HEALTH_URL,
+  PC_AGENT_ALLOWED_HOSTS,
+  PC_AGENT_URL,
+} from './config';
 
 export type NodeStatus = 'online' | 'offline' | 'draining' | 'catching_up' | 'unknown';
 
@@ -27,10 +34,37 @@ export interface DrainResult {
 }
 
 /** Configurable PC agent base URL (Windows Fleet Ops, Report §5.2). */
-export const DEFAULT_PC_AGENT_URL = 'http://127.0.0.1:8080';
-export const DEFAULT_EDGE_HEALTH_URL = 'https://edge.furlpay.example/api/v1/health';
+export const DEFAULT_PC_AGENT_URL = PC_AGENT_URL;
+export const DEFAULT_EDGE_HEALTH_URL = EDGE_HEALTH_URL;
 
 type FetchLike = typeof fetch;
+
+/** Loopback hosts permitted over plaintext `http:` for local development only. */
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
+
+/**
+ * Validate a PC-agent base URL before it is used as a POST target (WEB-09). Only
+ * `https:` targets are allowed in production; `http:` is tolerated exclusively for
+ * loopback hosts (local dev). Any additional hosts must be explicitly allowlisted
+ * via `VITE_PC_AGENT_ALLOWED_HOSTS`. Fails closed (throws) on an invalid target.
+ */
+export function assertAllowedPcAgentUrl(baseUrl: string): URL {
+  let parsed: URL;
+  try {
+    parsed = new URL(baseUrl);
+  } catch {
+    throw new Error(`invalid PC agent URL: ${baseUrl}`);
+  }
+  const isLoopback = LOOPBACK_HOSTS.has(parsed.hostname);
+  const hostAllowed = isLoopback || PC_AGENT_ALLOWED_HOSTS.includes(parsed.hostname);
+  if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && isLoopback)) {
+    throw new Error('PC agent URL must use https (http is allowed for loopback only)');
+  }
+  if (!hostAllowed) {
+    throw new Error(`PC agent host not allowlisted: ${parsed.hostname}`);
+  }
+  return parsed;
+}
 
 function toStatus(value: unknown): NodeStatus {
   return value === 'online' ||
@@ -46,7 +80,8 @@ export async function drainPcNode(
   baseUrl: string = DEFAULT_PC_AGENT_URL,
   fetchImpl: FetchLike = fetch,
 ): Promise<DrainResult> {
-  const response = await fetchImpl(`${baseUrl.replace(/\/$/, '')}/ops/drain`, {
+  const target = assertAllowedPcAgentUrl(baseUrl);
+  const response = await fetchImpl(`${target.origin}${target.pathname.replace(/\/$/, '')}/ops/drain`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ reason: 'planned-maintenance' }),
@@ -65,8 +100,14 @@ export async function fetchPcHealth(
   baseUrl: string = DEFAULT_PC_AGENT_URL,
   fetchImpl: FetchLike = fetch,
 ): Promise<NodeHealth> {
+  let origin: string;
   try {
-    const response = await fetchImpl(`${baseUrl.replace(/\/$/, '')}/healthz`, {
+    origin = assertAllowedPcAgentUrl(baseUrl).origin;
+  } catch (error) {
+    return { status: 'offline', detail: error instanceof Error ? error.message : String(error) };
+  }
+  try {
+    const response = await fetchImpl(`${origin}/healthz`, {
       headers: { accept: 'application/json' },
     });
     let body: { status?: unknown; localSeq?: number } = {};

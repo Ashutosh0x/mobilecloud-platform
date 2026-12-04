@@ -176,9 +176,6 @@ mod tests {
         let affected = sweep(&registry, now, &policy);
 
         assert!(affected.contains(&local_id));
-        assert_eq!(
-            registry.get(&local_id).unwrap().status,
-            NodeStatus::Offline
-        );
+        assert_eq!(registry.get(&local_id).unwrap().status, NodeStatus::Offline);
     }
 }

@@ -89,9 +89,9 @@ pub fn detect(source_dir: &Path) -> anyhow::Result<FrameworkPreset> {
 
     // --- package.json heuristics (persistent Node API services). ---
     if has("package.json") {
-        let manifest = std::fs::read_to_string(source_dir.join("package.json"))
-            .unwrap_or_default();
-        let value: serde_json::Value = serde_json::from_str(&manifest).unwrap_or(serde_json::Value::Null);
+        let manifest = std::fs::read_to_string(source_dir.join("package.json")).unwrap_or_default();
+        let value: serde_json::Value =
+            serde_json::from_str(&manifest).unwrap_or(serde_json::Value::Null);
         let deps = value
             .get("dependencies")
             .and_then(|d| d.as_object())

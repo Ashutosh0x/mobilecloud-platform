@@ -34,6 +34,10 @@ struct Cli {
     #[arg(short, long, env = "MC_CLIENT_ID")]
     client_id: String,
 
+    /// Relay identity the client expects (matches MC_DOMAIN or MOBILECLOUD_RELAY_ID).
+    #[arg(long, env = "MC_RELAY_ID")]
+    relay_id: Option<String>,
+
     /// Ed25519 signing key (64-byte hex-encoded secret key).
     #[arg(short, long, env = "MC_SIGNING_KEY")]
     signing_key: String,
@@ -88,20 +92,31 @@ async fn main() -> Result<()> {
     let cli = Cli::parse();
 
     // Decode the signing key
-    let key_bytes = hex::decode(&cli.signing_key)
-        .context("signing key must be hex-encoded")?;
+    let key_bytes = hex::decode(&cli.signing_key).context("signing key must be hex-encoded")?;
 
-    let key_array: [u8; 32] = key_bytes
-        .try_into()
-        .map_err(|v: Vec<u8>| anyhow::anyhow!(
+    let key_array: [u8; 32] = key_bytes.try_into().map_err(|v: Vec<u8>| {
+        anyhow::anyhow!(
             "signing key must be 32 bytes (64 hex chars), got {} bytes",
             v.len()
-        ))?;
+        )
+    })?;
 
     let signing_key = SigningKey::from_bytes(&key_array);
 
     // Build the client config
     let mut config = ClientConfig::new(cli.relay, cli.client_id, signing_key);
+    let relay_id = cli
+        .relay_id
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .or_else(|| {
+            std::env::var("MOBILECLOUD_RELAY_ID")
+                .ok()
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+        })
+        .unwrap_or_else(|| config.relay_id.clone());
+    config.relay_id = relay_id;
     config.heartbeat_interval = Duration::from_secs(cli.heartbeat_interval);
     config.heartbeat_timeout = Duration::from_secs(cli.heartbeat_timeout);
     config.initial_delay = Duration::from_secs(cli.initial_delay);
@@ -113,6 +128,7 @@ async fn main() -> Result<()> {
 
     tracing::info!(
         relay = %config.relay_url,
+        relay_id = %config.relay_id,
         client_id = %config.client_id,
         services = ?config.services.keys().collect::<Vec<_>>(),
         "starting MobileCloud tunnel client"

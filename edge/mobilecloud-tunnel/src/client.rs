@@ -5,7 +5,9 @@
 //! local TCP ports.
 
 use crate::mux::{TunnelMux, WebSocketAdapter, YamuxMode};
-use crate::protocol::{AuthToken, ControlMessage, ServiceMapping, TunnelHandshake, HANDSHAKE_PROTOCOL};
+use crate::protocol::{
+    AuthToken, ControlMessage, ServiceMapping, TunnelHandshake, HANDSHAKE_PROTOCOL,
+};
 
 use ed25519_dalek::SigningKey;
 use futures_util::{SinkExt, StreamExt};
@@ -102,7 +104,10 @@ impl TunnelClient {
             // Exponential backoff with jitter
             let jitter = Duration::from_millis(rand::random::<u64>() % 500);
             let wait = delay + jitter;
-            warn!(delay_ms = wait.as_millis() as u64, "reconnecting after delay");
+            warn!(
+                delay_ms = wait.as_millis() as u64,
+                "reconnecting after delay"
+            );
             tokio::time::sleep(wait).await;
 
             delay = std::cmp::min(delay * 2, self.config.max_delay);
@@ -161,7 +166,7 @@ impl TunnelClient {
         };
 
         let handshake_json = serde_json::to_string(&handshake)?;
-        ws_write.send(Message::Text(handshake_json.into())).await?;
+        ws_write.send(Message::Text(handshake_json)).await?;
         info!("handshake sent, awaiting ack");
 
         // 3. Wait for handshake ack
@@ -249,7 +254,9 @@ async fn handle_inbound_stream(
     let mut header_len = 0;
 
     loop {
-        let n = stream.read(&mut header_buf[header_len..header_len + 1]).await?;
+        let n = stream
+            .read(&mut header_buf[header_len..header_len + 1])
+            .await?;
         if n == 0 {
             return Err(anyhow::anyhow!("stream closed before service header"));
         }

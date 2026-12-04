@@ -113,12 +113,13 @@ impl CapabilityReport {
 
         if let (Some(used), Some(total)) = (self.ram_used_mb.value, self.ram_total_mb.value) {
             if used > total {
-                return Err(format!("ram_used_mb ({used}) exceeds ram_total_mb ({total})"));
+                return Err(format!(
+                    "ram_used_mb ({used}) exceeds ram_total_mb ({total})"
+                ));
             }
         }
 
-        if let (Some(used), Some(total)) =
-            (self.storage_used_mb.value, self.storage_total_mb.value)
+        if let (Some(used), Some(total)) = (self.storage_used_mb.value, self.storage_total_mb.value)
         {
             if used > total {
                 return Err(format!(

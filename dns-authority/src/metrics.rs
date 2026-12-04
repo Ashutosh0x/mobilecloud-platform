@@ -115,15 +115,51 @@ impl Metrics {
     pub fn render(&self) -> String {
         let mut out = String::with_capacity(512);
         let counters: [(&str, &str, u64); 9] = [
-            ("mc_dns_queries_total", "Questions handed to the resolver.", self.query_count()),
-            ("mc_dns_answered_total", "Questions answered with NOERROR.", self.answered_count()),
-            ("mc_dns_refused_total", "Questions REFUSED because we are not authoritative.", self.refused_count()),
-            ("mc_dns_nxdomain_total", "Questions answered NXDOMAIN.", self.nxdomain_count()),
-            ("mc_dns_servfail_total", "Questions answered SERVFAIL.", self.servfail_count()),
-            ("mc_dns_malformed_total", "Datagrams that were not parseable DNS messages.", self.malformed_total.load(Ordering::Relaxed)),
-            ("mc_dns_truncated_total", "Responses truncated to fit the transport limit.", self.truncated_total.load(Ordering::Relaxed)),
-            ("mc_dns_udp_total", "Questions received over UDP.", self.udp_count()),
-            ("mc_dns_tcp_total", "Questions received over TCP.", self.tcp_count()),
+            (
+                "mc_dns_queries_total",
+                "Questions handed to the resolver.",
+                self.query_count(),
+            ),
+            (
+                "mc_dns_answered_total",
+                "Questions answered with NOERROR.",
+                self.answered_count(),
+            ),
+            (
+                "mc_dns_refused_total",
+                "Questions REFUSED because we are not authoritative.",
+                self.refused_count(),
+            ),
+            (
+                "mc_dns_nxdomain_total",
+                "Questions answered NXDOMAIN.",
+                self.nxdomain_count(),
+            ),
+            (
+                "mc_dns_servfail_total",
+                "Questions answered SERVFAIL.",
+                self.servfail_count(),
+            ),
+            (
+                "mc_dns_malformed_total",
+                "Datagrams that were not parseable DNS messages.",
+                self.malformed_total.load(Ordering::Relaxed),
+            ),
+            (
+                "mc_dns_truncated_total",
+                "Responses truncated to fit the transport limit.",
+                self.truncated_total.load(Ordering::Relaxed),
+            ),
+            (
+                "mc_dns_udp_total",
+                "Questions received over UDP.",
+                self.udp_count(),
+            ),
+            (
+                "mc_dns_tcp_total",
+                "Questions received over TCP.",
+                self.tcp_count(),
+            ),
         ];
         for (name, help, value) in counters {
             let _ = writeln!(out, "# HELP {name} {help}");

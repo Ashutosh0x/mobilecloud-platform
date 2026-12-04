@@ -237,7 +237,9 @@ fn parse_quorum(raw: &str) -> Vec<(String, String)> {
         let end = find(after, b"\"").unwrap_or(after.len());
         let pk = String::from_utf8_lossy(&after[..end]).to_string();
         let mut cursor = &after[end..];
-        let j = find(cursor, b"\"signature\":\"").map(|x| x + 13).unwrap_or(0);
+        let j = find(cursor, b"\"signature\":\"")
+            .map(|x| x + 13)
+            .unwrap_or(0);
         cursor = &cursor[j..];
         let end2 = find(cursor, b"\"").unwrap_or(cursor.len());
         let sig = String::from_utf8_lossy(&cursor[..end2]).to_string();

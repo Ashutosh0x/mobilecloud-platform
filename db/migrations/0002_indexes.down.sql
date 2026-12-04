@@ -1,0 +1,26 @@
+-- Rollback for 0002: drop only the indexes this migration created.
+DROP INDEX IF EXISTS idx_projects_owner_created;
+DROP INDEX IF EXISTS idx_deployments_owner_created;
+DROP INDEX IF EXISTS idx_deployments_project_status;
+DROP INDEX IF EXISTS idx_builds_owner_created;
+DROP INDEX IF EXISTS idx_builds_project_status;
+DROP INDEX IF EXISTS idx_domains_host;
+DROP INDEX IF EXISTS idx_domains_owner_project;
+DROP INDEX IF EXISTS idx_domains_status;
+DROP INDEX IF EXISTS idx_requests_owner_at;
+DROP INDEX IF EXISTS idx_requests_status_at;
+DROP INDEX IF EXISTS idx_logs_owner_at;
+DROP INDEX IF EXISTS idx_logs_level_at;
+DROP INDEX IF EXISTS idx_vitals_owner_metric_at;
+DROP INDEX IF EXISTS idx_firewall_events_ip_at;
+DROP INDEX IF EXISTS idx_auth_events_outcome;
+DROP INDEX IF EXISTS idx_sessions_user;
+DROP INDEX IF EXISTS idx_sessions_expires;
+DROP INDEX IF EXISTS idx_access_tokens_owner;
+DROP INDEX IF EXISTS idx_invites_owner_email;
+DROP INDEX IF EXISTS idx_functions_owner;
+DROP INDEX IF EXISTS idx_workflows_owner;
+DROP INDEX IF EXISTS idx_github_connections_owner;
+DROP INDEX IF EXISTS idx_repositories_owner;
+DROP INDEX IF EXISTS idx_dns_zones_owner;
+DROP INDEX IF EXISTS idx_dns_records_zone;

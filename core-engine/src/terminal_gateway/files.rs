@@ -240,7 +240,11 @@ pub async fn download_file(
         return (StatusCode::BAD_REQUEST, "target is a directory").into_response();
     }
     if meta.len() > MAX_TRANSFER_BYTES as u64 {
-        return (StatusCode::PAYLOAD_TOO_LARGE, "file exceeds the transfer limit").into_response();
+        return (
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "file exceeds the transfer limit",
+        )
+            .into_response();
     }
     let Ok(bytes) = std::fs::read(&target) else {
         return (StatusCode::FORBIDDEN, "file is not readable").into_response();
@@ -255,7 +259,10 @@ pub async fn download_file(
 
     let mut response = Response::new(Body::from(bytes));
     let headers = response.headers_mut();
-    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/octet-stream"));
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/octet-stream"),
+    );
     headers.insert(header::CONTENT_DISPOSITION, disposition);
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     response
@@ -271,10 +278,18 @@ pub async fn delete_file(
     };
     // Never remove the workspace root itself.
     let Ok(canonical_home) = state.home.canonicalize() else {
-        return (StatusCode::INTERNAL_SERVER_ERROR, "workspace is unavailable").into_response();
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "workspace is unavailable",
+        )
+            .into_response();
     };
     if target == canonical_home || !is_within(&canonical_home, &target) {
-        return (StatusCode::BAD_REQUEST, "refusing to remove the workspace root").into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            "refusing to remove the workspace root",
+        )
+            .into_response();
     }
     if !target.exists() {
         return (StatusCode::NOT_FOUND, "file not found").into_response();

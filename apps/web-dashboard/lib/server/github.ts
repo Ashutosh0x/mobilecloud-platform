@@ -71,6 +71,13 @@ function callbackUri(): string {
  * a GitHub token.
  */
 function masterKey(db: DatabaseSync): Buffer {
+  const configured = process.env.MOBILECLOUD_ENCRYPTION_KEY?.trim();
+  if (configured) {
+    if (!/^[0-9a-f]{64}$/i.test(configured)) {
+      throw new Error("MOBILECLOUD_ENCRYPTION_KEY must be a 64-character hex-encoded 256-bit key");
+    }
+    return Buffer.from(configured, "hex");
+  }
   const row = db.prepare("SELECT value FROM secrets WHERE name = 'github_token_key'").get() as { value: string } | undefined;
   if (row) return Buffer.from(row.value, "hex");
   const key = randomBytes(32);
@@ -474,7 +481,7 @@ export function verifyWebhookSignature(secret: string, body: string, signature: 
   if (!signature.startsWith("sha256=")) return false;
   const expected = createHmac("sha256", secret).update(body, "utf8").digest("hex");
   const given = signature.slice("sha256=".length);
-  if (given.length !== expected.length) return false;
+  if (!/^[0-9a-f]{64}$/i.test(given) || given.length !== expected.length) return false;
   return timingSafeEqual(Buffer.from(given, "hex"), Buffer.from(expected, "hex"));
 }
 

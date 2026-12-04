@@ -439,6 +439,7 @@ fun ProjectsPage(store: ConsoleStore) {
 
 @Composable
 fun DeploymentsPage(store: ConsoleStore) {
+    val scope = rememberCoroutineScope()
     val q = store.query.trim().lowercase()
     var status by remember { mutableStateOf("All") }
     val rows = (store.snapshot?.deployments ?: emptyList())
@@ -447,7 +448,7 @@ fun DeploymentsPage(store: ConsoleStore) {
 
     PageHead("Deployments", "A request is stored as blocked unless a build runner accepts it. Nothing is marked ready from a timer.")
     Spacer(Modifier.height(12.dp))
-    CSelect(listOf("All", "blocked", "failed"), status, { status = it }, modifier = Modifier.fillMaxWidth())
+    CSelect(listOf("All", "ready", "blocked", "failed", "rolled_back"), status, { status = it }, modifier = Modifier.fillMaxWidth())
     Spacer(Modifier.height(12.dp))
     CPanel {
         CTableHead(listOf("Project", "Status", "When", "Note"))
@@ -464,6 +465,20 @@ fun DeploymentsPage(store: ConsoleStore) {
                     }
                     Spacer(Modifier.height(3.dp))
                     Text(d.note, color = Aurora.TextMid, fontSize = 11.sp)
+                    if (d.status != "blocked") {
+                        Spacer(Modifier.height(6.dp))
+                        CButton(
+                            "Rollback",
+                            onClick = {
+                                store.action(scope, "Rollback triggered") {
+                                    store.call("deployments/${d.id}/rollback")
+                                }
+                            },
+                            kind = BtnKind.GHOST,
+                            compact = true,
+                            enabled = !store.busy,
+                        )
+                    }
                 }
             }
         }
@@ -552,16 +567,16 @@ private fun GitHubBuildCard(store: ConsoleStore) {
         val current = run
         when {
             error != null -> Hint(error!!)
-            current == null -> Hint("Reading the latest GitHub Actions run…")
+            current == null -> Hint("Reading the latest GitHub Actions runâ€¦")
             else -> {
                 Text(
-                    "${current.optString("name")} #${current.optInt("runNumber")} · ${current.optString("status")}" +
+                    "${current.optString("name")} #${current.optInt("runNumber")} Â· ${current.optString("status")}" +
                         (current.optString("conclusion").takeIf { it.isNotBlank() }?.let { " / $it" } ?: ""),
                     color = Aurora.TextHi, fontSize = 12.sp,
                 )
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    "${current.optString("branch")} · ${current.optString("sha").take(7)} · ${current.optString("commit")}",
+                    "${current.optString("branch")} Â· ${current.optString("sha").take(7)} Â· ${current.optString("commit")}",
                     color = Aurora.TextMid, fontSize = 11.sp,
                 )
                 val jobs = current.optJSONArray("jobs")

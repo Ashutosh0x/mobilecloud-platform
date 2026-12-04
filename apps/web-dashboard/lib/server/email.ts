@@ -261,6 +261,10 @@ export function smtpTransport(env: NodeJS.ProcessEnv = process.env): EmailTransp
         // Very old servers want HELO. Nothing else about the session changes.
         await command(socket, `HELO ${ehloHost}`, [2, 2]);
       }
+      const recipient = headerValue(email.to);
+      if (!recipient || /[<>,;"\\\s]/.test(recipient) || /[\r\n]/.test(email.to)) {
+        throw new SmtpError("invalid_recipient", "The recipient email address is not valid");
+      }
       if (!config.implicitTls) {
         const advertise = features?.some((line) => line.toUpperCase().startsWith("STARTTLS")) ?? false;
         if (advertise) {
@@ -272,7 +276,7 @@ export function smtpTransport(env: NodeJS.ProcessEnv = process.env): EmailTransp
             );
             secure.once("error", reject);
           });
-          socket.destroy();
+          // Keep the upgraded TLS wrapper bound to the live TCP socket without destroying it.
           socket = upgraded;
           await ehlo(socket, ehloHost); // capability list restarts after the handshake
         } else if (!allowPlainLoopback) {

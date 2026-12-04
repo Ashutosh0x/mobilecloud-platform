@@ -415,10 +415,9 @@ impl Default for HyperJsonTransport {
 
 impl HyperJsonTransport {
     pub fn new() -> Self {
-        let client = hyper_util::client::legacy::Client::builder(
-            hyper_util::rt::TokioExecutor::new(),
-        )
-        .build(hyper_util::client::legacy::connect::HttpConnector::new());
+        let client =
+            hyper_util::client::legacy::Client::builder(hyper_util::rt::TokioExecutor::new())
+                .build(hyper_util::client::legacy::connect::HttpConnector::new());
         Self { client }
     }
 
@@ -436,7 +435,8 @@ impl HyperJsonTransport {
             .await
             .map_err(|e| SwapApiError::Http(e.to_string()))?
             .to_bytes();
-        let text = String::from_utf8(bytes.to_vec()).map_err(|e| SwapApiError::Http(e.to_string()))?;
+        let text =
+            String::from_utf8(bytes.to_vec()).map_err(|e| SwapApiError::Http(e.to_string()))?;
         if !status.is_success() {
             return Err(SwapApiError::Http(format!("HTTP {status}: {text}")));
         }
@@ -569,10 +569,7 @@ pub struct RecordedSwapApi {
 }
 
 impl RecordedSwapApi {
-    pub fn new(
-        quote_json: impl Into<String>,
-        swap_instructions_json: impl Into<String>,
-    ) -> Self {
+    pub fn new(quote_json: impl Into<String>, swap_instructions_json: impl Into<String>) -> Self {
         Self {
             quote_json: quote_json.into(),
             swap_instructions_json: swap_instructions_json.into(),
@@ -606,8 +603,14 @@ mod tests {
     #[test]
     fn quote_fixture_deserializes_into_documented_schema() {
         let quote: QuoteResponse = serde_json::from_str(RECORDED_QUOTE_FIXTURE).unwrap();
-        assert_eq!(quote.input_mint, "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v");
-        assert_eq!(quote.output_mint, "ANTBTZQ1EUuTxUs3tfeampxdqTWPHmwyJmcWj4xoAyNe");
+        assert_eq!(
+            quote.input_mint,
+            "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+        );
+        assert_eq!(
+            quote.output_mint,
+            "ANTBTZQ1EUuTxUs3tfeampxdqTWPHmwyJmcWj4xoAyNe"
+        );
         assert_eq!(quote.in_amount, "885000000");
         assert_eq!(quote.out_amount, "10000000");
         assert_eq!(quote.swap_mode, "ExactIn");
@@ -661,8 +664,8 @@ mod tests {
         assert_eq!(
             swap.data,
             vec![
-                0xE5, 0x17, 0xCB, 0x97, 0x7A, 0xE3, 0xAD, 0x2A, 0x80, 0x96, 0x98, 0x00, 0x00,
-                0x00, 0x00, 0x00
+                0xE5, 0x17, 0xCB, 0x97, 0x7A, 0xE3, 0xAD, 0x2A, 0x80, 0x96, 0x98, 0x00, 0x00, 0x00,
+                0x00, 0x00
             ]
         );
 
@@ -721,7 +724,8 @@ mod tests {
 
     #[test]
     fn jupiter_client_builds_endpoint_urls() {
-        let client = JupiterSwapApi::with_base_url(HyperJsonTransport::new(), "https://proxy.local/");
+        let client =
+            JupiterSwapApi::with_base_url(HyperJsonTransport::new(), "https://proxy.local/");
         assert_eq!(
             client.swap_instructions_url(),
             "https://proxy.local/swap/v1/swap-instructions"

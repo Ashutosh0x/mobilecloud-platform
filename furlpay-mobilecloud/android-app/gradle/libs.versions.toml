@@ -11,6 +11,7 @@ work = "2.10.0"
 okhttp = "4.12.0"
 serialization = "1.7.3"
 coroutines = "1.9.0"
+firebaseMessaging = "24.1.2"
 navigationSuite = "1.3.1"
 junit = "4.13.2"
 robolectric = "4.14.1"
@@ -44,6 +45,13 @@ work-testing = { group = "androidx.work", name = "work-testing", version.ref = "
 
 okhttp = { group = "com.squareup.okhttp3", name = "okhttp", version.ref = "okhttp" }
 okhttp-mockwebserver = { group = "com.squareup.okhttp3", name = "mockwebserver", version.ref = "okhttp" }
+
+# Firebase Cloud Messaging - used for cloud-originated push events.
+# The google-services Gradle plugin is deliberately NOT applied: this project
+# has no google-services.json, and inventing a project id / api key / sender
+# id is not acceptable. Firebase initialisation is conditional - see
+# `push/FirebaseBootstrap.kt`.
+firebase-messaging = { group = "com.google.firebase", name = "firebase-messaging", version.ref = "firebaseMessaging" }
 
 kotlinx-serialization-json = { group = "org.jetbrains.kotlinx", name = "kotlinx-serialization-json", version.ref = "serialization" }
 kotlinx-coroutines-android = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-android", version.ref = "coroutines" }

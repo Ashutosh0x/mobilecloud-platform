@@ -269,9 +269,7 @@ fn terminal_origins() -> Vec<String> {
             for host in ["localhost", "127.0.0.1", "[::1]"] {
                 for scheme in ["http", "https"] {
                     let origin = format!("{scheme}://{host}:{port}");
-                    if let Some(origin) =
-                        terminal_gateway::ws_handler::normalize_origin(&origin)
-                    {
+                    if let Some(origin) = terminal_gateway::ws_handler::normalize_origin(&origin) {
                         out.push(origin);
                     }
                 }
@@ -310,31 +308,30 @@ fn bearer(headers: &HeaderMap) -> Option<&[u8]> {
 /// transfer API from the page itself). Rejecting every `Origin` header
 /// blocked those calls, so the rule is now "same origin or no browser".
 fn same_origin(origin: &str, headers: &HeaderMap) -> bool {
-    let Some(host) = headers
-        .get(header::HOST)
-        .and_then(|value| value.to_str().ok())
-    else {
-        return false;
-    };
-    let host = host.trim();
-    if host.is_empty() || host.contains(['/', '\\', '@', '?', '#']) {
-        return false;
-    }
-    let origin = origin.trim().trim_end_matches('/').to_ascii_lowercase();
-    [
-        format!("http://{host}"),
-        format!("https://{host}"),
-        format!("http://{host}:80"),
-        format!("https://{host}:443"),
-    ]
-    .iter()
-    .any(|candidate| candidate.eq_ignore_ascii_case(&origin))
+    terminal_gateway::ws_handler::same_origin_as_host(origin, headers)
 }
 
 async fn operator_auth(
     State(state): State<Arc<AppState>>,
     request: Request,
     next: Next,
+) -> Response {
+    operator_auth_inner(state, request, next, Some(OPERATOR_BODY_LIMIT)).await
+}
+
+async fn operator_auth_transfer(
+    State(state): State<Arc<AppState>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    operator_auth_inner(state, request, next, None).await
+}
+
+async fn operator_auth_inner(
+    state: Arc<AppState>,
+    request: Request,
+    next: Next,
+    inspect_body_limit: Option<usize>,
 ) -> Response {
     let headers = request.headers();
     if !bearer(headers).is_some_and(|value| token_matches(&state.operator_token, value)) {
@@ -356,62 +353,92 @@ async fn operator_auth(
                 .into_response();
         }
     }
-    // The shield: blocklist, per-IP rate limit, WAF. The same three checks
-    // the edge shield crate performs, applied here so the operator API is
-    // actually protected.
-    //
-    // The WAF reads the body as well as the head — a JSON control message
-    // carries the same injection payloads a query string does. The operator
-    // router caps the body at 16 KiB, and the shield scans at most that much.
+    // The shield: blocklist, per-IP rate limit, WAF. Standard JSON/control
+    // routes inspect up to OPERATOR_BODY_LIMIT (16 KiB); large binary file
+    // transfers inspect head + headers without buffering 64 MiB into WAF.
     let (parts, body) = request.into_parts();
     let peer = parts
         .extensions
         .get::<axum::extract::ConnectInfo<SocketAddr>>()
         .map(|info| info.0);
-    let body_bytes = match axum::body::to_bytes(body, OPERATOR_BODY_LIMIT).await {
-        Ok(bytes) => bytes,
-        Err(_) => {
-            return (
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "request body is too large",
-            )
-                .into_response();
+    let forwarded_request = match inspect_body_limit {
+        Some(limit) => {
+            let body_bytes = match axum::body::to_bytes(body, limit).await {
+                Ok(bytes) => bytes,
+                Err(_) => {
+                    return (StatusCode::PAYLOAD_TOO_LARGE, "request body is too large")
+                        .into_response();
+                }
+            };
+            match mobilecloud_shield::middleware::evaluate(
+                &parts,
+                peer,
+                shield_state(),
+                Some(&body_bytes),
+            ) {
+                mobilecloud_shield::middleware::Verdict::Allow => {}
+                mobilecloud_shield::middleware::Verdict::Blocked { reason } => {
+                    warn!(%reason, "shield: blocked by the blocklist");
+                    return (StatusCode::FORBIDDEN, "blocked").into_response();
+                }
+                mobilecloud_shield::middleware::Verdict::RateLimited { retry_after_secs } => {
+                    warn!(retry_after_secs, "shield: rate limit exceeded");
+                    let mut response =
+                        (StatusCode::TOO_MANY_REQUESTS, "too many requests").into_response();
+                    if let Ok(value) = header::HeaderValue::from_str(&retry_after_secs.to_string())
+                    {
+                        response.headers_mut().insert(header::RETRY_AFTER, value);
+                    }
+                    return response;
+                }
+                mobilecloud_shield::middleware::Verdict::WafBlocked {
+                    rule_id,
+                    description,
+                } => {
+                    warn!(%rule_id, %description, "shield: blocked by the WAF");
+                    return (
+                        StatusCode::FORBIDDEN,
+                        "blocked by the web application firewall",
+                    )
+                        .into_response();
+                }
+            }
+            axum::extract::Request::from_parts(parts, axum::body::Body::from(body_bytes))
+        }
+        None => {
+            match mobilecloud_shield::middleware::evaluate(&parts, peer, shield_state(), None) {
+                mobilecloud_shield::middleware::Verdict::Allow => {}
+                mobilecloud_shield::middleware::Verdict::Blocked { reason } => {
+                    warn!(%reason, "shield: blocked by the blocklist");
+                    return (StatusCode::FORBIDDEN, "blocked").into_response();
+                }
+                mobilecloud_shield::middleware::Verdict::RateLimited { retry_after_secs } => {
+                    warn!(retry_after_secs, "shield: rate limit exceeded");
+                    let mut response =
+                        (StatusCode::TOO_MANY_REQUESTS, "too many requests").into_response();
+                    if let Ok(value) = header::HeaderValue::from_str(&retry_after_secs.to_string())
+                    {
+                        response.headers_mut().insert(header::RETRY_AFTER, value);
+                    }
+                    return response;
+                }
+                mobilecloud_shield::middleware::Verdict::WafBlocked {
+                    rule_id,
+                    description,
+                } => {
+                    warn!(%rule_id, %description, "shield: blocked by the WAF");
+                    return (
+                        StatusCode::FORBIDDEN,
+                        "blocked by the web application firewall",
+                    )
+                        .into_response();
+                }
+            }
+            axum::extract::Request::from_parts(parts, body)
         }
     };
-    match mobilecloud_shield::middleware::evaluate(
-        &parts,
-        peer,
-        shield_state(),
-        Some(&body_bytes),
-    ) {
-        mobilecloud_shield::middleware::Verdict::Allow => {}
-        mobilecloud_shield::middleware::Verdict::Blocked { reason } => {
-            warn!(%reason, "shield: blocked by the blocklist");
-            return (StatusCode::FORBIDDEN, "blocked").into_response();
-        }
-        mobilecloud_shield::middleware::Verdict::RateLimited { retry_after_secs } => {
-            warn!(retry_after_secs, "shield: rate limit exceeded");
-            let mut response = (StatusCode::TOO_MANY_REQUESTS, "too many requests").into_response();
-            if let Ok(value) = header::HeaderValue::from_str(&retry_after_secs.to_string()) {
-                response.headers_mut().insert(header::RETRY_AFTER, value);
-            }
-            return response;
-        }
-        mobilecloud_shield::middleware::Verdict::WafBlocked {
-            rule_id,
-            description,
-        } => {
-            warn!(%rule_id, %description, "shield: blocked by the WAF");
-            return (StatusCode::FORBIDDEN, "blocked by the web application firewall").into_response();
-        }
-    }
 
-    let mut response = next
-        .run(axum::extract::Request::from_parts(
-            parts,
-            axum::body::Body::from(body_bytes),
-        ))
-        .await;
+    let mut response = next.run(forwarded_request).await;
     response.headers_mut().insert(
         header::CACHE_CONTROL,
         header::HeaderValue::from_static("no-store"),
@@ -874,29 +901,50 @@ async fn build_logs_sse(
 }
 
 fn operator_router(state: Arc<AppState>) -> Router {
-    let protected = Router::new()
+    let protected_api = Router::new()
         .route("/api/v1/deploy/agent", post(agent_deploy))
         .route("/api/v1/deploy/rollback", post(rollback_deployment))
         .route("/api/v1/cache/revalidate", post(cache_revalidate))
         .route("/api/v1/deployments/:project", get(get_project_deployments))
         .route("/metrics", get(metrics))
         .route("/logs/:project", get(build_logs_sse))
-        .route(
-            "/terminal/ticket",
-            post(terminal_gateway::issue_ticket),
-        )
-        .merge(terminal_gateway::transfer_router())
+        .route("/terminal/ticket", post(terminal_gateway::issue_ticket))
         .route_layer(middleware::from_fn_with_state(state.clone(), operator_auth));
-    Router::new()
-        .merge(protected)
+    let protected_transfer = terminal_gateway::transfer_router().route_layer(
+        middleware::from_fn_with_state(state.clone(), operator_auth_transfer),
+    );
+    let standard = Router::new()
+        .merge(protected_api)
         .route(
             "/webhook/github",
             post(github_webhook).layer(DefaultBodyLimit::max(256 * 1024)),
         )
         .route("/healthz", get(healthz))
         .merge(terminal_gateway::router())
-        .layer(DefaultBodyLimit::max(16 * 1024))
+        .layer(DefaultBodyLimit::max(16 * 1024));
+    Router::new()
+        .merge(standard)
+        .merge(protected_transfer)
         .with_state(state)
+}
+
+fn parse_trusted_proxies(raw: Option<&str>) -> HashSet<std::net::IpAddr> {
+    let mut set = HashSet::new();
+    let Some(raw) = raw else {
+        return set;
+    };
+    for token in raw.split([',', ' ', '\t', '\n', '\r']) {
+        let trimmed = token.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Ok(ip) = trimmed.parse::<std::net::IpAddr>() {
+            set.insert(ip);
+        } else {
+            warn!(entry = %trimmed, "shield: ignoring invalid MOBILECLOUD_SHIELD_TRUSTED_PROXIES entry");
+        }
+    }
+    set
 }
 
 /// The shield's state for this deployment.
@@ -924,14 +972,34 @@ pub(crate) fn shield_state() -> &'static mobilecloud_shield::middleware::ShieldS
             window_duration: Duration::from_secs(60),
             cleanup_interval: Duration::from_secs(120),
         });
-        let mut blocklist = Blocklist::new();
+        let blocklist = Blocklist::new();
         if let Ok(path) = std::env::var("MOBILECLOUD_SHIELD_BLOCKLIST") {
             if let Err(error) = blocklist.load_from_file(std::path::Path::new(&path)) {
                 warn!(%path, %error, "shield: could not load the blocklist");
             }
         }
-        ShieldState::new(blocklist, limiter, WafEngine::with_defaults())
+        let trusted_proxies = parse_trusted_proxies(
+            std::env::var("MOBILECLOUD_SHIELD_TRUSTED_PROXIES")
+                .ok()
+                .as_deref(),
+        );
+        ShieldState {
+            blocklist,
+            rate_limiter: limiter,
+            waf: Arc::new(WafEngine::with_defaults()),
+            trusted_proxies: Arc::new(trusted_proxies),
+        }
     })
+}
+
+fn ensure_shield_cleanup_started() {
+    static CLEANUP_STARTED: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
+    if tokio::runtime::Handle::try_current().is_ok()
+        && !CLEANUP_STARTED.swap(true, Ordering::SeqCst)
+    {
+        shield_state().rate_limiter.start_cleanup_task();
+    }
 }
 
 /// The peer address of a request, when the server attached it.
@@ -948,7 +1016,10 @@ fn deployment_router(state: Arc<AppState>) -> Router {
     // for the host it was configured with.
     Router::new()
         .fallback(proxy_handler)
-        .layer(middleware::from_fn_with_state(state.clone(), deployment_auth))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            deployment_auth,
+        ))
         .with_state(state)
 }
 
@@ -1023,6 +1094,7 @@ async fn run() -> anyhow::Result<()> {
         warn!("trusted local preview enabled: builds run as the engine user, with no sandbox or tenant isolation");
     }
     let state = Arc::new(state);
+    ensure_shield_cleanup_started();
     let control =
         tokio::net::TcpListener::bind(loopback_bind("MOBILECLOUD_BIND", "127.0.0.1:3000")?).await?;
     let deploy =
@@ -1147,9 +1219,7 @@ async fn image_response(state: &Arc<AppState>, project: &str, request: Request) 
         .to_owned();
     let output = match state.deployments.active_output(project) {
         Ok(Some(output)) => output,
-        Ok(None) => {
-            return (StatusCode::SERVICE_UNAVAILABLE, "no live deployment").into_response()
-        }
+        Ok(None) => return (StatusCode::SERVICE_UNAVAILABLE, "no live deployment").into_response(),
         Err(e) => {
             error!(%project, error = %e, "image route: deployment store unavailable");
             return (
@@ -1288,7 +1358,10 @@ mod tests {
         let router = operator_router(state.clone());
 
         let (status, _) = request(router.clone(), "POST", "/terminal/ticket", "", "").await;
-        assert_eq!(status, 401, "ticket minting must require the operator token");
+        assert_eq!(
+            status, 401,
+            "ticket minting must require the operator token"
+        );
 
         let (status, raw) = request(router, "POST", "/terminal/ticket", AUTH, "").await;
         assert_eq!(status, 200);
@@ -1297,7 +1370,10 @@ mod tests {
         let ticket = payload["ticket"].as_str().expect("ticket field");
         assert_eq!(ticket.len(), 64);
         assert!(state.terminal_tickets.redeem(ticket));
-        assert!(!state.terminal_tickets.redeem(ticket), "tickets are one-use");
+        assert!(
+            !state.terminal_tickets.redeem(ticket),
+            "tickets are one-use"
+        );
     }
 
     #[tokio::test]
@@ -1677,5 +1753,70 @@ mod tests {
         assert!(!deployment_path("/healthz/"));
         assert!(deployment_path("/api/demo"));
         assert!(deployment_path("/docs/healthz"));
+    }
+
+    #[tokio::test]
+    async fn transfer_upload_above_16kb_succeeds_while_api_remains_capped() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = Arc::new(test_state(dir.path()));
+        let router = operator_router(state.clone());
+
+        let payload = "x".repeat(32 * 1024);
+        assert_eq!(
+            request(
+                router.clone(),
+                "POST",
+                "/api/v1/terminal/upload?path=large.txt",
+                "",
+                &payload
+            )
+            .await
+            .0,
+            401
+        );
+        assert_eq!(
+            request(
+                router.clone(),
+                "POST",
+                "/api/v1/terminal/upload?path=large.txt",
+                AUTH,
+                &payload
+            )
+            .await
+            .0,
+            200
+        );
+        let (_, downloaded) = request(
+            router.clone(),
+            "GET",
+            "/api/v1/terminal/download?path=large.txt",
+            AUTH,
+            "",
+        )
+        .await;
+        assert!(downloaded.ends_with(&payload));
+
+        // Normal JSON operator routes must keep the 16 KiB limit.
+        assert_eq!(
+            request(router, "POST", AGENT_PATH, AUTH, &payload).await.0,
+            413
+        );
+    }
+
+    #[tokio::test]
+    async fn deployment_host_with_port_matches_and_rejects_unauth_before_body() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = Arc::new(test_state(dir.path()));
+        let router = deployment_router(state);
+        let (status, _) = request_host(
+            router,
+            "POST",
+            "/api/example.txt",
+            "demo.example.test:3001",
+            "",
+            &"a".repeat(2048),
+        )
+        .await;
+        assert_eq!(status, 401);
     }
 }

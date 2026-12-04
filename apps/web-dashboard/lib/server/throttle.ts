@@ -18,8 +18,11 @@ import { RequestError } from "./errors.ts";
  * target cannot exhaust another operation's budget.
  */
 
-/** The budget every operation gets, whatever the target. */
+/** Per-caller-IP operation budget per minute window. */
 export const OPERATION_BUDGET = 240;
+
+/** High global safety-valve ceiling across all callers combined. */
+export const GLOBAL_EMERGENCY_BUDGET = 5000;
 
 /** The budget one target gets within an operation. */
 export const DEFAULT_TARGET_BUDGET = 12;
@@ -62,6 +65,7 @@ export function throttle(
   operation: string,
   target?: string,
   targetLimit: number = DEFAULT_TARGET_BUDGET,
+  callerIp?: string | null,
 ): void {
   const now = Date.now();
   const db = openDb();
@@ -90,7 +94,12 @@ export function throttle(
     return Number(row?.n ?? allowance + 1) <= allowance;
   }
 
-  if (!allow(operation, OPERATION_BUDGET) || (target && !allow(`${operation}:${target}`, targetLimit))) {
+  const scopedOp = callerIp ? `${operation}:ip:${callerIp}` : null;
+  if (
+    !allow(operation, GLOBAL_EMERGENCY_BUDGET) ||
+    (scopedOp && !allow(scopedOp, OPERATION_BUDGET)) ||
+    (target && !allow(`${operation}:${target}`, targetLimit))
+  ) {
     throw new RequestError(429, "Too many attempts");
   }
 }

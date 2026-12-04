@@ -26,7 +26,11 @@ pub enum RecordError {
     #[error("unknown record type '{0}'")]
     UnknownType(String),
     #[error("invalid {rtype} value '{value}': {reason}")]
-    InvalidValue { rtype: &'static str, value: String, reason: &'static str },
+    InvalidValue {
+        rtype: &'static str,
+        value: String,
+        reason: &'static str,
+    },
     #[error("record name '{0}' is not a valid label")]
     InvalidName(String),
     #[error("ttl {0} is outside the allowed range 0..=604800")]
@@ -198,7 +202,8 @@ impl Record {
                 Ok(RData::Name(wire::canonical_name(value)))
             }
             RecordType::Mx => {
-                validate_hostname(value).map_err(|_| invalid("expected a mail-exchange hostname"))?;
+                validate_hostname(value)
+                    .map_err(|_| invalid("expected a mail-exchange hostname"))?;
                 Ok(RData::Mx {
                     preference: self.priority.unwrap_or(10),
                     exchange: wire::canonical_name(value),
@@ -215,8 +220,12 @@ impl Record {
                 if parts.len() != 3 {
                     return Err(invalid("expected 'weight port target'"));
                 }
-                let weight = parts[0].parse::<u16>().map_err(|_| invalid("weight is not a u16"))?;
-                let port = parts[1].parse::<u16>().map_err(|_| invalid("port is not a u16"))?;
+                let weight = parts[0]
+                    .parse::<u16>()
+                    .map_err(|_| invalid("weight is not a u16"))?;
+                let port = parts[1]
+                    .parse::<u16>()
+                    .map_err(|_| invalid("port is not a u16"))?;
                 validate_hostname(parts[2]).map_err(|_| invalid("target is not a hostname"))?;
                 Ok(RData::Srv {
                     priority: self.priority.unwrap_or(0),
@@ -291,7 +300,11 @@ fn parse_caa(value: &str) -> Result<RData, &'static str> {
     if tag.is_empty() {
         return Err("expected a CAA tag");
     }
-    Ok(RData::Caa { flags, tag, value: unquoted })
+    Ok(RData::Caa {
+        flags,
+        tag,
+        value: unquoted,
+    })
 }
 
 fn parse_soa(value: &str) -> Result<RData, &'static str> {
@@ -319,9 +332,22 @@ pub fn rdata_to_value(rdata: &RData) -> String {
         RData::Name(name) => name.clone(),
         RData::Mx { exchange, .. } => exchange.clone(),
         RData::Txt(parts) => parts.join(" "),
-        RData::Srv { weight, port, target, .. } => format!("{weight} {port} {target}"),
+        RData::Srv {
+            weight,
+            port,
+            target,
+            ..
+        } => format!("{weight} {port} {target}"),
         RData::Caa { flags, tag, value } => format!("{flags} {tag} \"{value}\""),
-        RData::Soa { mname, rname, serial, refresh, retry, expire, minimum } => {
+        RData::Soa {
+            mname,
+            rname,
+            serial,
+            refresh,
+            retry,
+            expire,
+            minimum,
+        } => {
             format!("{mname} {rname} {serial} {refresh} {retry} {expire} {minimum}")
         }
         RData::Raw(bytes) => hex::encode(bytes),
@@ -334,21 +360,82 @@ mod tests {
 
     #[test]
     fn derives_fully_qualified_names() {
-        let apex = Record::new("FurlPay.com", "@", RecordType::A, "203.0.113.10", 300, None, false)
-            .unwrap();
+        let apex = Record::new(
+            "FurlPay.com",
+            "@",
+            RecordType::A,
+            "203.0.113.10",
+            300,
+            None,
+            false,
+        )
+        .unwrap();
         assert_eq!(apex.fqdn(), "furlpay.com");
-        let sub = Record::new("furlpay.com", "API", RecordType::Cname, "edge.furlpay.com", 300, None, true)
-            .unwrap();
+        let sub = Record::new(
+            "furlpay.com",
+            "API",
+            RecordType::Cname,
+            "edge.furlpay.com",
+            300,
+            None,
+            true,
+        )
+        .unwrap();
         assert_eq!(sub.fqdn(), "api.furlpay.com");
     }
 
     #[test]
     fn rejects_bad_values_per_type() {
-        assert!(Record::new("furlpay.com", "@", RecordType::A, "not-an-ip", 300, None, false).is_err());
-        assert!(Record::new("furlpay.com", "@", RecordType::Aaaa, "203.0.113.1", 300, None, false).is_err());
-        assert!(Record::new("furlpay.com", "@", RecordType::Cname, "bad_host!", 300, None, false).is_err());
-        assert!(Record::new("furlpay.com", "@", RecordType::Srv, "not three parts", 300, None, false).is_err());
-        assert!(Record::new("furlpay.com", "@", RecordType::A, "203.0.113.1", 999_999, None, false).is_err());
+        assert!(Record::new(
+            "furlpay.com",
+            "@",
+            RecordType::A,
+            "not-an-ip",
+            300,
+            None,
+            false
+        )
+        .is_err());
+        assert!(Record::new(
+            "furlpay.com",
+            "@",
+            RecordType::Aaaa,
+            "203.0.113.1",
+            300,
+            None,
+            false
+        )
+        .is_err());
+        assert!(Record::new(
+            "furlpay.com",
+            "@",
+            RecordType::Cname,
+            "bad_host!",
+            300,
+            None,
+            false
+        )
+        .is_err());
+        assert!(Record::new(
+            "furlpay.com",
+            "@",
+            RecordType::Srv,
+            "not three parts",
+            300,
+            None,
+            false
+        )
+        .is_err());
+        assert!(Record::new(
+            "furlpay.com",
+            "@",
+            RecordType::A,
+            "203.0.113.1",
+            999_999,
+            None,
+            false
+        )
+        .is_err());
     }
 
     #[test]
@@ -365,7 +452,11 @@ mod tests {
         .unwrap();
         assert_eq!(
             caa.to_rdata().unwrap(),
-            RData::Caa { flags: 0, tag: "issue".into(), value: "letsencrypt.org".into() }
+            RData::Caa {
+                flags: 0,
+                tag: "issue".into(),
+                value: "letsencrypt.org".into()
+            }
         );
 
         let soa = Record::new(
@@ -379,7 +470,9 @@ mod tests {
         )
         .unwrap();
         match soa.to_rdata().unwrap() {
-            RData::Soa { serial, minimum, .. } => {
+            RData::Soa {
+                serial, minimum, ..
+            } => {
                 assert_eq!(serial, 2026112801);
                 assert_eq!(minimum, 300);
             }
@@ -389,18 +482,32 @@ mod tests {
 
     #[test]
     fn mx_uses_priority_field() {
-        let mx = Record::new("furlpay.com", "@", RecordType::Mx, "mail.furlpay.com", 300, Some(10), false)
-            .unwrap();
+        let mx = Record::new(
+            "furlpay.com",
+            "@",
+            RecordType::Mx,
+            "mail.furlpay.com",
+            300,
+            Some(10),
+            false,
+        )
+        .unwrap();
         assert_eq!(
             mx.to_rdata().unwrap(),
-            RData::Mx { preference: 10, exchange: "mail.furlpay.com".into() }
+            RData::Mx {
+                preference: 10,
+                exchange: "mail.furlpay.com".into()
+            }
         );
     }
 
     #[test]
     fn normalises_relative_labels() {
         assert_eq!(normalize_label("@").unwrap(), "");
-        assert_eq!(normalize_label("_acme-challenge").unwrap(), "_acme-challenge");
+        assert_eq!(
+            normalize_label("_acme-challenge").unwrap(),
+            "_acme-challenge"
+        );
         assert_eq!(normalize_label("A.B").unwrap(), "a.b");
         assert!(normalize_label("-bad").is_err());
         assert!(normalize_label("bad label").is_err());

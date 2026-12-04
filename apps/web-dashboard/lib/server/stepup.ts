@@ -106,7 +106,13 @@ export type StepUpResult = {
 export function verifyStepUp(
   db: DatabaseSync,
   config: PasskeyConfig,
-  input: { challengeId: string; credential: unknown; payload: unknown },
+  input: {
+    challengeId: string;
+    credential: unknown;
+    payload: unknown;
+    expectedUserId?: string;
+    expectedClientId?: string;
+  },
 ): StepUpResult {
   const row = db.prepare(
     "SELECT id, user_id, client_id, action, payload_hash, challenge_hex, expires_at, used_at FROM step_up_challenges WHERE id = ?",
@@ -123,6 +129,12 @@ export function verifyStepUp(
       }
     | undefined;
   if (!row) throw new StepUpError(404, "That step-up request is unknown.");
+  if (input.expectedUserId && row.user_id !== input.expectedUserId) {
+    throw new StepUpError(403, "That step-up request belongs to a different account.");
+  }
+  if (input.expectedClientId && row.client_id !== input.expectedClientId) {
+    throw new StepUpError(403, "That step-up request belongs to a different client.");
+  }
   if (row.used_at) throw new StepUpError(409, "That step-up request was already used.");
   if (row.expires_at <= Date.now()) throw new StepUpError(410, "That step-up request expired.");
   if (payloadHash(input.payload) !== row.payload_hash) {

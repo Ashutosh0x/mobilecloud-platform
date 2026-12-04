@@ -21,7 +21,7 @@
 //!                              └──────────────────┘
 //! ```
 
-pub mod protocol;
-pub mod mux;
 pub mod client;
+pub mod mux;
+pub mod protocol;
 pub mod relay;

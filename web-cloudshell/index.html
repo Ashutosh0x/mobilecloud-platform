@@ -4,6 +4,10 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="referrer" content="no-referrer" />
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self' ws: wss: http://127.0.0.1:* http://localhost:* https:; img-src 'self' data:; object-src 'none'; base-uri 'self'"
+  />
   <!-- Split deployments can point the shell at the phone gateway. Same-origin
        defaults (/terminal/ws and /terminal/ticket) are used when omitted. -->
   <meta name="mobilecloud-terminal-gateway" content="" />

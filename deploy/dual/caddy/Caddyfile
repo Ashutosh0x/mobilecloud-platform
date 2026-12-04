@@ -1,0 +1,75 @@
+# ============================================================================
+# Caddyfile - TLS + reverse proxy for the FurlPay / MobileCloud dual platform.
+#
+# Caddy terminates HTTPS on this Windows workstation. The domain's public IP
+# belongs to the relay VPS, which NATs :80/:443 over the WireGuard tunnel to
+# this machine (10.66.0.2), so nothing is cached and no third party sees the
+# traffic. Certificates are issued by Let's Encrypt over HTTP-01.
+#
+# Replace ACME_EMAIL_REPLACE_ME with a real address before going live.
+# ============================================================================
+
+{
+	email ACME_EMAIL_REPLACE_ME
+	# Keep the admin API on loopback only.
+	admin 127.0.0.1:2019
+	# A private CA is never used: always ask Let's Encrypt.
+	acme_ca https://acme-v02.api.letsencrypt.org/directory
+}
+
+# --- FurlPay web app (Option A) ---------------------------------------------
+# furlpay.com and www.furlpay.com stay on Vercel and are intentionally NOT
+# listed here, so ACME HTTP-01 is never attempted for names that do not point
+# at this edge. Add them back only when you choose to cut the apex over.
+app.furlpay.com, staging.furlpay.com {
+	bind 10.66.0.2
+	encode zstd gzip
+	reverse_proxy 127.0.0.1:3000
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+}
+
+# --- MobileCloud identity console + live realtime gateway -------------------
+# /api/realtime is a WebSocket endpoint served by the dedicated realtime
+# gateway on :3231; everything else is the Next.js console on :3230.
+auth.furlpay.com {
+	bind 10.66.0.2
+	@realtime path /api/realtime
+	reverse_proxy @realtime 127.0.0.1:3231 {
+		header_up X-MobileCloud-Client-Ip {remote_host}
+	}
+	reverse_proxy 127.0.0.1:3230 {
+		header_up X-MobileCloud-Client-Ip {remote_host}
+	}
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+}
+
+# --- Console aliases --------------------------------------------------------
+console.furlpay.com, cloud.furlpay.com {
+	bind 10.66.0.2
+	@realtime path /api/realtime
+	reverse_proxy @realtime 127.0.0.1:3231 {
+		header_up X-MobileCloud-Client-Ip {remote_host}
+	}
+	reverse_proxy 127.0.0.1:3230 {
+		header_up X-MobileCloud-Client-Ip {remote_host}
+	}
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+}
+
+# --- Reserved (add a backend before enabling) -------------------------------
+# api.furlpay.com  -> the Rust core-engine API once it runs on :8080.

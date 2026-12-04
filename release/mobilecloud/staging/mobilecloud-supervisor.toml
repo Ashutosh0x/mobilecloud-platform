@@ -1,0 +1,228 @@
+# MobileCloud Windows Supervisor - default node configuration.
+#
+# Installed by MobileCloud-Setup-x64.exe to
+#   C:\Program Files\MobileCloud\config\mobilecloud-supervisor.toml
+#
+# UPGRADES NEVER OVERWRITE THIS FILE. The installer writes a timestamped copy
+# next to it (mobilecloud-supervisor.toml.new) and leaves the live file alone
+# so that production configuration survives every upgrade.
+#
+# The supervisor is configuration driven on purpose: the component list below
+# is the single declaration of what runs on this node. Adding a component
+# twice (for example a second copy of the Next.js dashboard or of the Rust
+# core engine) is the fastest way to create a split brain, so the list is
+# short and explicit.
+
+[service]
+name = "MobileCloudSupervisor"
+display_name = "MobileCloud Supervisor"
+description = "MobileCloud Supervisor - self-recovering host for the MobileCloud primary compute node"
+# auto | delayed-auto | demand | disabled
+# "delayed-auto" lets the network stack and other boot-time services settle
+# before the node starts claiming traffic.
+start_type = "delayed-auto"
+run_as = "LocalSystem"
+# SCM recovery actions: restart after 5s, 15s, 30s; counter resets after 24h.
+recovery_first_ms = 5000
+recovery_second_ms = 15000
+recovery_third_ms = 30000
+recovery_reset_sec = 86400
+dependencies = ["Tcpip", "Dnscache"]
+
+[paths]
+data_dir = "C:\\ProgramData\\MobileCloud"
+logs_dir = "C:\\ProgramData\\MobileCloud\\logs"
+status_file = "C:\\ProgramData\\MobileCloud\\status.json"
+component_logs_dir = "C:\\ProgramData\\MobileCloud\\logs\\components"
+
+[log]
+level = "info"
+max_file_mb = 32
+keep_files = 7
+
+[net]
+# Plain TCP reachability probes. No HTTP request is made, so the probe does
+# not depend on any single provider being up.
+probe_targets = ["1.1.1.1:443", "8.8.8.8:53"]
+probe_interval_sec = 15
+probe_timeout_ms = 2000
+# Consecutive failures required before the node declares itself offline.
+offline_grace = 2
+
+[admin]
+# An operator-initiated stop is sticky: the supervisor will not resurrect the
+# components until the node is explicitly started again. This is what stops a
+# deliberate shutdown from turning into a restart loop.
+allow_restart_after_admin_stop = false
+admin_stop_marker = "admin-stop.marker"
+
+[cloud]
+# Optional cloud control-plane health endpoint. When it is absent the node
+# still runs, it simply never reports the ONLINE state.
+probe_url = ""
+endpoint = "https://control.furlpay.example"
+
+# Seconds a component must stay healthy before its restart budget resets.
+stabilization_sec = 120
+
+# ---------------------------------------------------------------------------
+# Components
+#
+# The boot sequence is derived from `depends_on`:
+#
+#   Windows Boot
+#     -> Service Manager
+#        -> Docker Engine            (docker-stack)
+#           -> Persistent Storage    (storage)
+#              -> Database Readiness (database)
+#                 -> MobileCloud Node (node-agent)
+#                    -> Rust Core Engine (core-engine)
+#                       -> WebSocket Agent (websocket-agent)
+#                          -> Cloud Registration (cloud-registration)
+#                             -> READY
+#
+# Two of the seven required roles are provided by the supervisor itself and
+# are therefore not separate processes:
+#   * MobileCloud Connection Manager -> the supervisor's connectivity monitor
+#     and reconnect orchestration (see src/net.rs).
+#   * MobileCloud Health Monitor      -> the supervisor's health probe engine
+#     (see src/health.rs).
+# Adding duplicate processes for those two roles would violate the "do not run
+# unnecessary copies" rule.
+# ---------------------------------------------------------------------------
+
+[[components]]
+id = "docker-stack"
+phase = "docker"
+kind = "docker"
+# Brings up the compose stack that hosts the node agent and the web tier.
+command = "wsl.exe"
+args = ["-d", "Ubuntu-24.04", "-u", "root", "--", "docker", "compose", "-f", "/opt/furlpay/compose.yaml", "up", "-d", "--remove-orphans"]
+critical = true
+autostart = true
+startup_grace_sec = 120
+health_interval_sec = 15
+health_timeout_ms = 8000
+health = { type = "docker-container", container = "furlpay-edge-api" }
+restart = { base_ms = 2000, max_ms = 120000, max_attempts = 8, jitter_ms = 2000 }
+stop = { mode = "tree", grace_sec = 30 }
+
+[[components]]
+id = "storage"
+phase = "storage"
+kind = "process"
+# Ensures the persistent data directory exists before the database is touched.
+command = "cmd.exe"
+args = ["/c", "if not exist \"C:\\ProgramData\\MobileCloud\\data\" mkdir \"C:\\ProgramData\\MobileCloud\\data\""]
+critical = true
+autostart = true
+startup_grace_sec = 10
+health_interval_sec = 30
+health_timeout_ms = 5000
+health = { type = "none" }
+restart = { base_ms = 1000, max_ms = 30000, max_attempts = 5, jitter_ms = 500 }
+stop = { mode = "terminate", grace_sec = 5 }
+
+[[components]]
+id = "database"
+phase = "database"
+kind = "process"
+# Runs the database readiness gate before the node registers itself.
+command = "cmd.exe"
+args = ["/c", "if exist \"C:\\ProgramData\\MobileCloud\\data\\.ready\" (exit 0) else (exit 1)"]
+critical = true
+autostart = true
+startup_grace_sec = 60
+health_interval_sec = 15
+health_timeout_ms = 5000
+health = { type = "none" }
+restart = { base_ms = 1000, max_ms = 60000, max_attempts = 10, jitter_ms = 1000 }
+stop = { mode = "terminate", grace_sec = 5 }
+
+[[components]]
+id = "node-agent"
+phase = "node"
+kind = "process"
+# The MobileCloud Node Agent (pc-sync-agent) runs inside the compose stack
+# above; this entry keeps the stack alive and surfaces its health.
+command = "wsl.exe"
+args = ["-d", "Ubuntu-24.04", "-u", "root", "--", "docker", "compose", "-f", "/opt/furlpay/compose.yaml", "ps", "--status", "running"]
+critical = true
+autostart = true
+depends_on = ["docker-stack", "storage", "database"]
+startup_grace_sec = 120
+health_interval_sec = 20
+health_timeout_ms = 10000
+health = { type = "docker-container", container = "furlpay-edge-api" }
+restart = { base_ms = 3000, max_ms = 120000, max_attempts = 8, jitter_ms = 3000 }
+stop = { mode = "none", grace_sec = 0 }
+
+[[components]]
+id = "core-engine"
+phase = "core"
+kind = "process"
+# The MobileCloud Core Engine (Rust).
+command = "C:\\Program Files\\MobileCloud\\bin\\mobilecloud-core.exe"
+args = ["--config", "C:\\ProgramData\\MobileCloud\\core-engine.toml"]
+critical = true
+autostart = true
+depends_on = ["node-agent"]
+startup_grace_sec = 60
+health_interval_sec = 10
+health_timeout_ms = 3000
+health = { type = "tcp", address = "127.0.0.1:8081" }
+restart = { base_ms = 1000, max_ms = 60000, max_attempts = 10, jitter_ms = 1000 }
+stop = { mode = "tree", grace_sec = 20 }
+
+[[components]]
+id = "websocket-agent"
+phase = "tunnel"
+kind = "process"
+# The MobileCloud WebSocket Agent: maintains the outbound mTLS tunnel to the
+# cloud coordination Durable Object.
+command = "C:\\Program Files\\MobileCloud\\bin\\mc-tunnel-client.exe"
+args = ["--config", "C:\\ProgramData\\MobileCloud\\tunnel.toml"]
+critical = false
+autostart = true
+depends_on = ["core-engine"]
+startup_grace_sec = 60
+health_interval_sec = 15
+health_timeout_ms = 5000
+health = { type = "process" }
+restart = { base_ms = 2000, max_ms = 120000, max_attempts = 12, jitter_ms = 2000 }
+stop = { mode = "tree", grace_sec = 15 }
+
+[[components]]
+id = "cloud-registration"
+phase = "cloud"
+kind = "process"
+# Registers the node with the cloud control plane and renews the lease.
+command = "C:\\Program Files\\MobileCloud\\bin\\mobilecloudctl.exe"
+args = ["register-node"]
+critical = false
+autostart = true
+depends_on = ["websocket-agent"]
+startup_grace_sec = 60
+health_interval_sec = 30
+health_timeout_ms = 5000
+health = { type = "none" }
+restart = { base_ms = 5000, max_ms = 300000, max_attempts = 6, jitter_ms = 5000 }
+stop = { mode = "terminate", grace_sec = 10 }
+
+[[components]]
+id = "cloudflared"
+phase = "edge"
+kind = "windows-service"
+# Cloudflare Tunnel. ONLY enabled when this machine is intentionally
+# configured as a public origin. Left with autostart = false by default so a
+# node that is not an origin never opens an inbound tunnel.
+command = "sc.exe"
+args = ["start", "cloudflared"]
+critical = false
+autostart = false
+startup_grace_sec = 30
+health_interval_sec = 15
+health_timeout_ms = 5000
+health = { type = "windows-service", service = "cloudflared" }
+restart = { base_ms = 5000, max_ms = 120000, max_attempts = 6, jitter_ms = 2000 }
+stop = { mode = "service", grace_sec = 30 }

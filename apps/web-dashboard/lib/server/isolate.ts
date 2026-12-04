@@ -115,6 +115,11 @@ export function executeFunction(source: string, req: FunctionRequest): FunctionR
   return isolatedRuntimeAllowed() ? runFunctionIsolated(source, req) : runFunction(source, req);
 }
 
+/** Async non-blocking variant for HTTP handlers so isolated functions never stall the event loop. */
+export async function executeFunctionAsync(source: string, req: FunctionRequest): Promise<FunctionResult> {
+  return isolatedRuntimeAllowed() ? await runFunctionIsolatedAsync(source, req) : runFunction(source, req);
+}
+
 /** {@link executeFunction} but always the child process, regardless of config. */
 export function runFunctionIsolated(
   source: string,
@@ -130,20 +135,104 @@ export function runFunctionIsolated(
     maxBuffer: CHILD_MAX_BUFFER,
     encoding: "utf8",
     windowsHide: true,
+    env: { NODE_ENV: "production" },
   });
+  return parseIsolatedChildResult(child.stdout, child.stderr, child.status, child.signal, (child.error as NodeJS.ErrnoException | undefined) ?? null, timeoutMs, started);
+}
 
-  const code = (child.error as NodeJS.ErrnoException | undefined)?.code;
+/** Async child-process runner that keeps the server event loop responsive. */
+export async function runFunctionIsolatedAsync(
+  source: string,
+  req: FunctionRequest,
+  options: { timeoutMs?: number; maxOldSpaceMb?: number } = {},
+): Promise<FunctionResult> {
+  validateSource(source);
+  const timeoutMs = options.timeoutMs ?? EXEC_TIMEOUT_MS;
+  const started = Date.now();
+  const { spawn } = await import("node:child_process");
+
+  return new Promise<FunctionResult>((resolve, reject) => {
+    const child = spawn(process.execPath, isolatedSpawnArgs(options.maxOldSpaceMb), {
+      windowsHide: true,
+      env: { NODE_ENV: "production" },
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    const outChunks: Buffer[] = [];
+    const errChunks: Buffer[] = [];
+    let outLen = 0;
+    let errLen = 0;
+    let overflow = false;
+    let timedOut = false;
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill("SIGKILL");
+    }, timeoutMs + PARENT_KILL_GRACE_MS);
+
+    child.stdout?.on("data", (chunk: Buffer) => {
+      outLen += chunk.length;
+      if (outLen > CHILD_MAX_BUFFER) {
+        overflow = true;
+        child.kill("SIGKILL");
+        return;
+      }
+      outChunks.push(chunk);
+    });
+    child.stderr?.on("data", (chunk: Buffer) => {
+      if (errLen < 8192) {
+        errChunks.push(chunk);
+        errLen += chunk.length;
+      }
+    });
+    child.on("error", (err) => {
+      clearTimeout(timer);
+      reject(new FunctionError(422, `Isolated runner could not start: ${err.message}`));
+    });
+    child.on("close", (code, signal) => {
+      clearTimeout(timer);
+      if (overflow) return reject(new FunctionError(413, "Handler response exceeds 256 KB"));
+      if (timedOut) return reject(new FunctionError(422, `Function exceeded the ${timeoutMs} ms execution budget`));
+      try {
+        const result = parseIsolatedChildResult(
+          Buffer.concat(outChunks).toString("utf8"),
+          Buffer.concat(errChunks).toString("utf8"),
+          code,
+          signal,
+          null,
+          timeoutMs,
+          started,
+        );
+        resolve(result);
+      } catch (err) {
+        reject(err);
+      }
+    });
+
+    child.stdin?.end(JSON.stringify({ source, req, timeoutMs, maxOutputBytes: MAX_OUTPUT_BYTES }));
+  });
+}
+
+function parseIsolatedChildResult(
+  stdoutRaw: string | null | undefined,
+  stderrRaw: string | null | undefined,
+  status: number | null,
+  signal: NodeJS.Signals | null,
+  error: NodeJS.ErrnoException | null,
+  timeoutMs: number,
+  started: number,
+): FunctionResult {
+  const code = error?.code;
   if (code === "ETIMEDOUT") throw new FunctionError(422, `Function exceeded the ${timeoutMs} ms execution budget`);
   if (code === "ENOBUFS") throw new FunctionError(413, "Handler response exceeds 256 KB");
-  if (child.error) throw new FunctionError(422, `Isolated runner could not start: ${child.error.message}`);
-  if (child.signal) {
-    throw new FunctionError(422, `Isolated runner was terminated (${child.signal}); the function exceeded its memory or time budget`);
+  if (error) throw new FunctionError(422, `Isolated runner could not start: ${error.message}`);
+  if (signal) {
+    throw new FunctionError(422, `Isolated runner was terminated (${signal}); the function exceeded its memory or time budget`);
   }
 
-  const stdout = (child.stdout ?? "").trim();
+  const stdout = (stdoutRaw ?? "").trim();
   if (!stdout) {
-    const stderr = (child.stderr ?? "").trim().slice(0, 200);
-    throw new FunctionError(422, `Isolated runner produced no response (exit ${child.status ?? "null"})${stderr ? `: ${stderr}` : ""}`);
+    const stderr = (stderrRaw ?? "").trim().slice(0, 200);
+    throw new FunctionError(422, `Isolated runner produced no response (exit ${status ?? "null"})${stderr ? `: ${stderr}` : ""}`);
   }
   let reply: { ok?: boolean; value?: unknown; status?: number; message?: string };
   try {

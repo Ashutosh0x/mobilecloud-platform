@@ -389,43 +389,119 @@ test("a fully configured engine receives the dispatch with its bearer token", as
 });
 
 test("the domain lifecycle keeps its three signals honest until DNS actually verifies", async () => {
-  const { userId, ...auth } = await login();
-  assert.ok(userId);
-  const project = await request("projects", "POST", { name: "furlpay-web", framework: "Next.js", repoUrl: "https://github.com/acme/furlpay.git" }, auth);
-  assert.equal(project.status, 201);
+  const prevTunnel = process.env.CLOUDFLARE_TUNNEL_ID;
+  delete process.env.CLOUDFLARE_TUNNEL_ID;
+  try {
+    const { userId, ...auth } = await login();
+    assert.ok(userId);
+    const project = await request("projects", "POST", { name: "furlpay-web", framework: "Next.js", repoUrl: "https://github.com/acme/furlpay.git" }, auth);
+    assert.equal(project.status, 201);
 
-  // A reserved hostname is refused with a message, before anything is stored.
-  const bad = await request("domains", "POST", { host: "localhost", project: "furlpay-web" }, auth);
-  assert.equal(bad.status, 400);
+    // A reserved hostname is refused with a message, before anything is stored.
+    const bad = await request("domains", "POST", { host: "localhost", project: "furlpay-web" }, auth);
+    assert.equal(bad.status, 400);
 
-  const added = await request("domains", "POST", { host: "app.furlpay-example.com", project: "furlpay-web" }, auth);
-  assert.equal(added.status, 201);
-  const { domain } = await added.json();
-  assert.equal(domain.status, "pending_dns");
-  assert.equal(domain.dnsStatus, "pending");
-  assert.equal(domain.sslStatus, "none");
-  assert.equal(domain.healthStatus, "unknown");
-  assert.equal(domain.verificationMethod, "cname");
-  assert.equal(domain.sslExpiresAt, null);
+    const added = await request("domains", "POST", { host: "app.furlpay-example.com", project: "furlpay-web" }, auth);
+    assert.equal(added.status, 201);
+    const { domain } = await added.json();
+    assert.equal(domain.status, "pending_dns");
+    assert.equal(domain.dnsStatus, "pending");
+    assert.equal(domain.sslStatus, "none");
+    assert.equal(domain.healthStatus, "unknown");
+    assert.equal(domain.verificationMethod, "cname");
+    assert.equal(domain.sslExpiresAt, null);
 
-  const list = await (await request("domains", "GET", undefined, auth)).json();
-  assert.ok(list.domains.some((row: { id: string }) => row.id === domain.id));
+    const list = await (await request("domains", "GET", undefined, auth)).json();
+    assert.ok(list.domains.some((row: { id: string }) => row.id === domain.id));
 
-  // With no published tunnel target the CNAME check cannot verify anything, so
-  // the status must stay pending — never upgraded on a signal that did not pass.
-  const verified = await request(`domains/${domain.id}/verify`, "POST", undefined, auth);
-  assert.equal(verified.status, 200);
-  const afterVerify = (await verified.json()).domain;
-  assert.equal(afterVerify.dnsStatus, "pending");
-  assert.equal(afterVerify.status, "pending_dns");
+    // With no published tunnel target the CNAME check cannot verify anything, so
+    // the status must stay pending — never upgraded on a signal that did not pass.
+    const verified = await request(`domains/${domain.id}/verify`, "POST", undefined, auth);
+    assert.equal(verified.status, 200);
+    const afterVerify = (await verified.json()).domain;
+    assert.equal(afterVerify.dnsStatus, "pending");
+    assert.equal(afterVerify.status, "pending_dns");
 
-  const updated = await request(`domains/${domain.id}`, "PUT", { verificationMethod: "txt" }, auth);
-  assert.equal(updated.status, 200);
-  assert.equal((await updated.json()).domain.verificationMethod, "txt");
+    const updated = await request(`domains/${domain.id}`, "PUT", { verificationMethod: "txt" }, auth);
+    assert.equal(updated.status, 200);
+    assert.equal((await updated.json()).domain.verificationMethod, "txt");
 
-  assert.equal((await request(`domains/${domain.id}`, "DELETE", undefined, auth)).status, 200);
-  const remaining = await (await request("domains", "GET", undefined, auth)).json();
-  assert.ok(!remaining.domains.some((row: { id: string }) => row.id === domain.id));
+    assert.equal((await request(`domains/${domain.id}`, "DELETE", undefined, auth)).status, 200);
+    const remaining = await (await request("domains", "GET", undefined, auth)).json();
+    assert.ok(!remaining.domains.some((row: { id: string }) => row.id === domain.id));
+  } finally {
+    if (prevTunnel === undefined) delete process.env.CLOUDFLARE_TUNNEL_ID;
+    else process.env.CLOUDFLARE_TUNNEL_ID = prevTunnel;
+  }
+});
+
+test("self-registered verified users receive writable member role rather than viewer", async () => {
+  const db = openDb();
+  const userId = newId();
+  const email = `member-${userId}@example.test`;
+  const password = "member-correct-horse-battery";
+  db.prepare(
+    "INSERT INTO users (id, email, name, password_hash, role, plan, email_verified, created_at) VALUES (?, ?, 'Self User', ?, 'member', 'community', 1, ?)",
+  ).run(userId, email, hashPassword(password), Date.now());
+
+  const res = await request("auth/login", "POST", { email, password });
+  assert.equal(res.status, 200);
+  const cookie = res.headers.getSetCookie().find((v) => v.startsWith("mc_session="))!.split(";")[0];
+  const me = await (await request("auth/me", "GET", undefined, { cookie })).json();
+  assert.equal(me.user.role, "member");
+  const proj = await request("projects", "POST", { name: `p-${userId.slice(0, 6)}`, framework: "Next.js" }, {
+    cookie,
+    "x-mc-csrf": me.csrfToken,
+  });
+  assert.equal(proj.status, 201);
+});
+
+test("security regressions: CSRF on oauth/logout, team isolation, unverified passkey, and SQLite CRUD", async () => {
+  const db = openDb();
+  const isolatedId = newId();
+  const isolatedEmail = `sec-${isolatedId}@example.test`;
+  const isolatedPass = "sec-regression-owner-pass-1";
+  db.prepare(
+    "INSERT INTO users (id, email, name, password_hash, role, plan, email_verified, created_at) VALUES (?, ?, 'Sec Owner', ?, 'owner', 'community', 1, ?)",
+  ).run(isolatedId, isolatedEmail, hashPassword(isolatedPass), Date.now());
+  const loginRes = await request("auth/login", "POST", { email: isolatedEmail, password: isolatedPass });
+  assert.equal(loginRes.status, 200);
+  const cookie = loginRes.headers.getSetCookie().find((v) => v.startsWith("mc_session="))!.split(";")[0];
+  const me = await (await request("auth/me", "GET", undefined, { cookie })).json();
+  const ownerAuth = { userId: isolatedId, cookie, "x-mc-csrf": me.csrfToken as string };
+
+  // 1. OAuth logout requires CSRF when called with a session cookie.
+  const badLogout = await request("oauth/logout", "POST", {}, { cookie: ownerAuth.cookie });
+  assert.equal(badLogout.status, 403);
+
+  // 2. Unrelated user cannot be tampered via PATCH/DELETE /api/team/:id.
+  const otherId = newId();
+  db.prepare(
+    "INSERT INTO users (id, email, name, password_hash, role, plan, email_verified, created_at) VALUES (?, ?, 'Other Tenant', ?, 'owner', 'community', 1, ?)",
+  ).run(otherId, `other-${otherId}@example.test`, hashPassword("other-secret-pass-1"), Date.now());
+  assert.equal((await request(`team/${otherId}`, "PATCH", { role: "viewer" }, ownerAuth)).status, 404);
+  assert.equal((await request(`team/${otherId}`, "DELETE", undefined, ownerAuth)).status, 404);
+
+  // 3. Pre-auth passkey registration refuses unverified email.
+  const unverifiedId = newId();
+  const unverifiedEmail = `unver-${unverifiedId}@example.test`;
+  const pass = "passkey-test-secret-2";
+  db.prepare(
+    "INSERT INTO users (id, email, name, password_hash, role, plan, email_verified, created_at) VALUES (?, ?, 'Unverified', ?, 'member', 'community', 0, ?)",
+  ).run(unverifiedId, unverifiedEmail, hashPassword(pass), Date.now());
+  const pkRes = await request("auth/passkey/register/begin", "POST", { email: unverifiedEmail, password: pass });
+  assert.equal(pkRes.status, 403);
+
+  // 4. Databases create non-empty SQLite files, execute queries, and support delete.
+  const createdDb = await request("databases", "POST", { name: `db-${ownerAuth.userId.slice(0, 6)}` }, ownerAuth);
+  assert.equal(createdDb.status, 201);
+  const createdBody = await createdDb.json();
+  assert.ok(createdBody.bytes > 0);
+  const qRes = await request(`databases/${createdBody.id}/query`, "POST", { sql: "SELECT key, value FROM _mobilecloud_meta" }, ownerAuth);
+  assert.equal(qRes.status, 200);
+  const qData = await qRes.json();
+  assert.equal(qData.rows.length, 1);
+  assert.equal((await request(`databases/${createdBody.id}`, "DELETE", undefined, ownerAuth)).status, 200);
 });
 
 test("a password-only passkey registration cannot bypass two-factor authentication", async () => {

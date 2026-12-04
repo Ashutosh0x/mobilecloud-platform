@@ -23,7 +23,10 @@ pub struct Table {
 
 impl Table {
     pub fn new(headers: &[&'static str]) -> Self {
-        Self { headers: headers.to_vec(), rows: Vec::new() }
+        Self {
+            headers: headers.to_vec(),
+            rows: Vec::new(),
+        }
     }
 
     pub fn push(&mut self, row: Vec<String>) {
@@ -32,14 +35,25 @@ impl Table {
     }
 
     pub fn render(&self) -> String {
-        let mut widths: Vec<usize> = self.headers.iter().map(|header| header.chars().count()).collect();
+        let mut widths: Vec<usize> = self
+            .headers
+            .iter()
+            .map(|header| header.chars().count())
+            .collect();
         for row in &self.rows {
             for (index, cell) in row.iter().enumerate() {
                 widths[index] = widths[index].max(cell.chars().count());
             }
         }
         let mut output = String::new();
-        output.push_str(&render_row(&self.headers.iter().map(|header| header.to_uppercase()).collect::<Vec<_>>(), &widths));
+        output.push_str(&render_row(
+            &self
+                .headers
+                .iter()
+                .map(|header| header.to_uppercase())
+                .collect::<Vec<_>>(),
+            &widths,
+        ));
         output.push('\n');
         for row in &self.rows {
             output.push_str(&render_row(row, &widths));
@@ -137,7 +151,11 @@ fn plural(value: u64, unit: &str) -> String {
 /// proleptic Gregorian date, without pulling in a calendar crate.
 fn civil_from_days(days: i64) -> (i64, u32, u32) {
     let shifted = days + 719_468;
-    let era = if shifted >= 0 { shifted } else { shifted - 146_096 } / 146_097;
+    let era = if shifted >= 0 {
+        shifted
+    } else {
+        shifted - 146_096
+    } / 146_097;
     let day_of_era = (shifted - era * 146_097) as u64;
     let year_of_era =
         (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
@@ -145,7 +163,11 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
     let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
     let month_prime = (5 * day_of_year + 2) / 153;
     let day = (day_of_year - (153 * month_prime + 2) / 5 + 1) as u32;
-    let month = if month_prime < 10 { month_prime + 3 } else { month_prime - 9 } as u32;
+    let month = if month_prime < 10 {
+        month_prime + 3
+    } else {
+        month_prime - 9
+    } as u32;
     (if month <= 2 { year + 1 } else { year }, month, day)
 }
 

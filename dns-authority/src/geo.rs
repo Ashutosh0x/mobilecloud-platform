@@ -31,7 +31,10 @@ impl Ipv4Cidr {
         if prefix > 32 {
             return Err(format!("cidr '{raw}' has a prefix length greater than 32"));
         }
-        Ok(Self { network: mask(ip, prefix), prefix })
+        Ok(Self {
+            network: mask(ip, prefix),
+            prefix,
+        })
     }
 
     pub fn contains(&self, ip: Ipv4Addr) -> bool {
@@ -69,12 +72,19 @@ impl GeoRegion {
             .collect::<Result<Vec<_>, _>>()?;
         let pops = pops
             .iter()
-            .map(|raw| raw.parse::<Ipv4Addr>().map_err(|_| format!("bad PoP address '{raw}'")))
+            .map(|raw| {
+                raw.parse::<Ipv4Addr>()
+                    .map_err(|_| format!("bad PoP address '{raw}'"))
+            })
             .collect::<Result<Vec<_>, _>>()?;
         if pops.is_empty() {
             return Err(format!("region '{name}' has no PoPs"));
         }
-        Ok(Self { name: name.to_string(), cidrs, pops })
+        Ok(Self {
+            name: name.to_string(),
+            cidrs,
+            pops,
+        })
     }
 }
 
@@ -100,7 +110,10 @@ impl Default for GeoRouter {
             GeoRegion::new("ap-south", &["203.0.113.0/24"], &["203.0.113.10"])
                 .expect("static region"),
         ];
-        Self { regions, default_index: 0 }
+        Self {
+            regions,
+            default_index: 0,
+        }
     }
 }
 
@@ -113,7 +126,10 @@ impl GeoRouter {
             .iter()
             .position(|region| region.name == default_region)
             .ok_or_else(|| format!("default region '{default_region}' is not defined"))?;
-        Ok(Self { regions, default_index })
+        Ok(Self {
+            regions,
+            default_index,
+        })
     }
 
     pub fn regions(&self) -> &[GeoRegion] {
@@ -178,9 +194,15 @@ mod tests {
     #[test]
     fn routes_clients_to_the_nearest_pop() {
         let geo = router();
-        assert_eq!(geo.resolve_nearest("203.0.113.5".parse().unwrap()), "203.0.113.10".parse::<Ipv4Addr>().unwrap());
+        assert_eq!(
+            geo.resolve_nearest("203.0.113.5".parse().unwrap()),
+            "203.0.113.10".parse::<Ipv4Addr>().unwrap()
+        );
         assert_eq!(geo.region_for("203.0.113.5".parse().unwrap()), "ap-south");
-        assert_eq!(geo.region_for("198.51.100.7".parse().unwrap()), "eu-central");
+        assert_eq!(
+            geo.region_for("198.51.100.7".parse().unwrap()),
+            "eu-central"
+        );
         assert_eq!(geo.region_for("10.1.2.3".parse().unwrap()), "us-east");
     }
 

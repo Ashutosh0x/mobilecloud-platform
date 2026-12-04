@@ -1,0 +1,49 @@
+[package]
+name = "mobilecloud-supervisor"
+version = "1.0.0"
+edition = "2021"
+rust-version = "1.77"
+license = "Apache-2.0"
+description = "MobileCloud Windows Supervisor - SCM-native self-recovering service host for the MobileCloud primary compute node"
+repository = "https://github.com/Ashutosh0x/mobilecloud-platform"
+publish = false
+
+# Standalone crate: intentionally NOT a member of the parent mobilecloud-platform
+# workspace so that the Windows-only dependency tree (windows-service) never
+# affects Linux CI builds of the core engine.
+[workspace]
+
+[[bin]]
+name = "mobilecloud-supervisor"
+path = "src/main.rs"
+
+[[bin]]
+name = "mobilecloudctl"
+path = "src/bin/mobilecloudctl.rs"
+
+[lib]
+name = "mobilecloud_supervisor"
+path = "src/lib.rs"
+
+[dependencies]
+windows-service = "0.7"
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Threading",
+    "Win32_System_Services",
+] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+thiserror = "2"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true

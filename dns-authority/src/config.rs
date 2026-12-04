@@ -71,7 +71,11 @@ impl Config {
         }
         if let Some(raw) = env("MC_DNS_API_TOKEN") {
             let trimmed = raw.trim().to_string();
-            config.api_token = if trimmed.is_empty() { None } else { Some(trimmed) };
+            config.api_token = if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed)
+            };
         }
         Ok(config)
     }
@@ -88,7 +92,9 @@ pub fn parse_addr(key: &str, raw: &str) -> Result<SocketAddr, String> {
     if let Ok(port) = trimmed.parse::<u16>() {
         return Ok(SocketAddr::from(([0, 0, 0, 0], port)));
     }
-    trimmed.parse::<SocketAddr>().map_err(|_| format!("{key}='{raw}' is not a valid socket address"))
+    trimmed
+        .parse::<SocketAddr>()
+        .map_err(|_| format!("{key}='{raw}' is not a valid socket address"))
 }
 
 #[cfg(test)]
@@ -101,7 +107,10 @@ mod tests {
         assert_eq!(config.dns_udp.port(), 53);
         assert_eq!(config.dns_tcp.port(), 53);
         assert_eq!(config.api.port(), DEFAULT_API_PORT);
-        assert!(config.api.ip().is_loopback(), "the control plane must not default to a public interface");
+        assert!(
+            config.api.ip().is_loopback(),
+            "the control plane must not default to a public interface"
+        );
         assert_eq!(config.default_region, "us-east");
     }
 

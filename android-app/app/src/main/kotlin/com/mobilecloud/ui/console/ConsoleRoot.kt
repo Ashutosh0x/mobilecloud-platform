@@ -115,13 +115,27 @@ private fun Context.findFragmentActivity(): FragmentActivity? {
     return current as? FragmentActivity
 }
 
+private enum class AuthFlowMode(val label: String) {
+    SIGN_IN("Sign in"),
+    REGISTER("Register"),
+    VERIFY("Verify"),
+    RESET("Reset"),
+}
+
 @Composable
 fun ConsoleLogin(store: ConsoleStore) {
     val scope = rememberCoroutineScope()
+    val activity = LocalContext.current.findFragmentActivity()
+    var mode by remember { mutableStateOf(AuthFlowMode.SIGN_IN) }
     var url by remember { mutableStateOf(store.baseUrl) }
+    var name by remember { mutableStateOf("") }
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
+    var confirmPassword by remember { mutableStateOf("") }
+    var otpCode by remember { mutableStateOf("") }
+    var resetSent by remember { mutableStateOf(false) }
     var showPassword by remember { mutableStateOf(false) }
+    var notice by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var pending by remember { mutableStateOf(false) }
     var confirmation by remember { mutableStateOf<ConsoleOrigin?>(null) }
@@ -138,6 +152,7 @@ fun ConsoleLogin(store: ConsoleStore) {
         val submittedPassword = password
         pending = true
         error = null
+        notice = null
         scope.launch {
             try {
                 store.login(origin, submittedEmail, submittedPassword)
@@ -153,6 +168,76 @@ fun ConsoleLogin(store: ConsoleStore) {
                 throw cancelled
             } catch (failure: Exception) {
                 error = ConsoleStore.safeError(failure, "Sign-in could not be verified. Check the server and try again.")
+            } finally {
+                pending = false
+            }
+        }
+    }
+
+    fun submitPasskey(origin: ConsoleOrigin) {
+        if (pending) return
+        val hostActivity = activity ?: run {
+            error = "Passkey sign-in requires an interactive activity window."
+            return
+        }
+        pending = true
+        error = null
+        notice = null
+        scope.launch {
+            try {
+                store.loginWithPasskey(hostActivity, origin, email.trim().takeIf { it.isNotEmpty() })
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                error = ConsoleStore.safeError(failure, "Passkey sign-in failed.")
+            } finally {
+                pending = false
+            }
+        }
+    }
+
+    fun submitSecondaryFlow(origin: ConsoleOrigin) {
+        if (pending) return
+        pending = true
+        error = null
+        notice = null
+        scope.launch {
+            try {
+                when (mode) {
+                    AuthFlowMode.REGISTER -> {
+                        val res = store.registerAccount(origin, name, email, password, confirmPassword)
+                        password = ""
+                        confirmPassword = ""
+                        notice = res.optString("message").ifEmpty { "Account created. Enter the verification code sent to your email." }
+                        mode = AuthFlowMode.VERIFY
+                    }
+                    AuthFlowMode.VERIFY -> {
+                        val res = store.verifyEmail(origin, email, otpCode)
+                        otpCode = ""
+                        notice = res.optString("message").ifEmpty { "Email verified. You can now sign in." }
+                        mode = AuthFlowMode.SIGN_IN
+                    }
+                    AuthFlowMode.RESET -> {
+                        if (!resetSent) {
+                            val res = store.forgotPassword(origin, email)
+                            notice = res.optString("message").ifEmpty { "If the account exists, a reset code has been sent." }
+                            resetSent = true
+                        } else {
+                            val res = store.resetPassword(origin, email, otpCode, password, confirmPassword)
+                            otpCode = ""
+                            password = ""
+                            confirmPassword = ""
+                            resetSent = false
+                            notice = res.optString("message").ifEmpty { "Password updated. Sign in with your new password." }
+                            mode = AuthFlowMode.SIGN_IN
+                        }
+                    }
+                    AuthFlowMode.SIGN_IN -> Unit
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                error = ConsoleStore.safeError(failure, "Could not complete request.")
             } finally {
                 pending = false
             }
@@ -221,6 +306,30 @@ fun ConsoleLogin(store: ConsoleStore) {
                 .border(1.dp, Aurora.Border, RoundedCornerShape(14.dp))
                 .padding(18.dp),
         ) {
+            if (twoFactorPendingId == null) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    AuthFlowMode.entries.forEach { tab ->
+                        val active = mode == tab
+                        Text(
+                            tab.label,
+                            color = if (active) Aurora.TextHi else Aurora.TextMid,
+                            fontSize = 11.sp,
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (active) Aurora.Accent.copy(alpha = 0.16f) else Aurora.CardAlt)
+                                .border(1.dp, if (active) Aurora.Accent else Aurora.Border, RoundedCornerShape(8.dp))
+                                .clickable {
+                                    mode = tab
+                                    error = null
+                                    notice = null
+                                }
+                                .padding(horizontal = 9.dp, vertical = 6.dp),
+                        )
+                    }
+                }
+                Spacer(Modifier.height(14.dp))
+            }
             if (twoFactorPendingId != null) {
                 Text(
                     "Two-factor authentication is active. Enter a code from your authenticator app, or a recovery code.",
@@ -242,18 +351,53 @@ fun ConsoleLogin(store: ConsoleStore) {
                     )
                 }
             } else {
-                Text(
-                    "Sign in with an account provisioned by your MobileCloud operator.",
-                    color = Aurora.TextMid, fontSize = 12.sp,
-                )
-                Spacer(Modifier.height(14.dp))
                 CField("Console HTTPS address", url, { url = it }, placeholder = "https://console.example.com", mono = true)
                 Spacer(Modifier.height(10.dp))
+                if (mode == AuthFlowMode.REGISTER) {
+                    CField("Full name", name, { name = it }, placeholder = "Operator Name")
+                    Spacer(Modifier.height(10.dp))
+                }
                 CField("Email", email, { email = it }, placeholder = "you@example.com")
-                Spacer(Modifier.height(10.dp))
-                CField("Password", password, { password = it }, placeholder = "\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022", password = !showPassword)
+                if (mode == AuthFlowMode.SIGN_IN || mode == AuthFlowMode.REGISTER || (mode == AuthFlowMode.RESET && resetSent)) {
+                    Spacer(Modifier.height(10.dp))
+                    CField("Password", password, { password = it }, placeholder = "\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022", password = !showPassword)
+                }
+                if (mode == AuthFlowMode.REGISTER || (mode == AuthFlowMode.RESET && resetSent)) {
+                    Spacer(Modifier.height(10.dp))
+                    CField("Confirm password", confirmPassword, { confirmPassword = it }, placeholder = "\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022", password = !showPassword)
+                }
+                if (mode == AuthFlowMode.VERIFY || (mode == AuthFlowMode.RESET && resetSent)) {
+                    Spacer(Modifier.height(10.dp))
+                    CField("One-time verification code", otpCode, { otpCode = it }, placeholder = "123456")
+                }
                 Spacer(Modifier.height(4.dp))
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    if (mode == AuthFlowMode.VERIFY) {
+                        Text(
+                            "Resend code",
+                            color = Aurora.Accent, fontSize = 11.sp,
+                            modifier = Modifier.clickable {
+                                val origin = ConsoleOrigin.parse(url)
+                                if (origin == null) {
+                                    error = ConsoleStore.NO_PLANE
+                                } else {
+                                    scope.launch {
+                                        runCatching { store.resendVerification(origin, email) }
+                                            .onSuccess { notice = "If eligible, a fresh code was sent." }
+                                            .onFailure { error = ConsoleStore.safeError(it as? Exception ?: Exception(), "Failed to resend code.") }
+                                    }
+                                }
+                            }.padding(4.dp),
+                        )
+                    } else if (mode == AuthFlowMode.RESET && resetSent) {
+                        Text(
+                            "Request new code",
+                            color = Aurora.Accent, fontSize = 11.sp,
+                            modifier = Modifier.clickable { resetSent = false; otpCode = "" }.padding(4.dp),
+                        )
+                    } else {
+                        Spacer(Modifier.height(1.dp))
+                    }
                     Text(
                         if (showPassword) "Hide password" else "Show password",
                         color = Aurora.TextMid, fontSize = 11.sp,
@@ -262,6 +406,10 @@ fun ConsoleLogin(store: ConsoleStore) {
                 }
             }
 
+            notice?.let {
+                Spacer(Modifier.height(8.dp))
+                CNotice(it, Tone.OK)
+            }
             (error ?: store.error)?.let {
                 Spacer(Modifier.height(8.dp))
                 CNotice(it, Tone.BAD)
@@ -269,20 +417,48 @@ fun ConsoleLogin(store: ConsoleStore) {
 
             Spacer(Modifier.height(14.dp))
             CButton(
-                text = if (pending) "Signing in\u2026" else if (twoFactorPendingId != null) "Verify and sign in" else "Sign in",
+                text = when {
+                    pending -> "Working\u2026"
+                    twoFactorPendingId != null -> "Verify and sign in"
+                    mode == AuthFlowMode.REGISTER -> "Create account"
+                    mode == AuthFlowMode.VERIFY -> "Verify email"
+                    mode == AuthFlowMode.RESET && !resetSent -> "Send reset code"
+                    mode == AuthFlowMode.RESET -> "Reset password"
+                    else -> "Sign in"
+                },
                 onClick = {
                     if (twoFactorPendingId != null) {
                         submitTwoFactor()
                     } else {
                         val origin = ConsoleOrigin.parse(url)
-                        error = if (origin == null) ConsoleStore.NO_PLANE else null
-                        confirmation = origin
+                        if (origin == null) {
+                            error = ConsoleStore.NO_PLANE
+                        } else if (mode == AuthFlowMode.SIGN_IN) {
+                            error = null
+                            confirmation = origin
+                        } else {
+                            submitSecondaryFlow(origin)
+                        }
                     }
                 },
                 loading = pending,
                 enabled = !pending,
                 modifier = Modifier.fillMaxWidth(),
             )
+            if (twoFactorPendingId == null && mode == AuthFlowMode.SIGN_IN) {
+                Spacer(Modifier.height(8.dp))
+                CButton(
+                    text = "Sign in with Passkey",
+                    onClick = {
+                        val origin = ConsoleOrigin.parse(url)
+                        if (origin == null) error = ConsoleStore.NO_PLANE
+                        else submitPasskey(origin)
+                    },
+                    kind = BtnKind.GHOST,
+                    enabled = !pending,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
         }
 
         Spacer(Modifier.height(16.dp))

@@ -45,7 +45,8 @@ pub fn compress_if_worthwhile(
         }
         Some("gzip") => {
             use std::io::Write;
-            let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::new(6));
+            let mut encoder =
+                flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::new(6));
             if encoder.write_all(bytes).is_ok() {
                 if let Ok(compressed) = encoder.finish() {
                     if compressed.len() < bytes.len() {
@@ -141,7 +142,8 @@ mod tests {
         let html = "<html><body>MobileCloud edge serving</body></html>".repeat(200);
         assert!(html.len() > 1024);
         for enc in ["identity", "gzip", "br", "zstd"] {
-            let (compressed, used) = compress_if_worthwhile(html.as_bytes(), enc, "text/html; charset=utf-8");
+            let (compressed, used) =
+                compress_if_worthwhile(html.as_bytes(), enc, "text/html; charset=utf-8");
             if used.is_some() {
                 assert!(compressed.len() < html.len() / 4, "encoding {enc}");
             }

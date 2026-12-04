@@ -529,7 +529,7 @@ export function BuildsView() {
       <header className="page-head">
         <div>
           <h2>Web builds</h2>
-          <p>Build requests are recorded, but execution is disabled. Android builds and cache purges are not supported here.</p>
+          <p>Build requests and live execution history synced from the platform build service.</p>
         </div>
         <form className="form-row" onSubmit={(e) => {
           e.preventDefault();

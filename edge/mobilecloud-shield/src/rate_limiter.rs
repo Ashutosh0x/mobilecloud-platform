@@ -96,7 +96,11 @@ impl SlidingWindowLimiter {
                 });
                 let pruned = before - inner.windows.len();
                 if pruned > 0 {
-                    debug!(pruned, remaining = inner.windows.len(), "rate-limiter cleanup");
+                    debug!(
+                        pruned,
+                        remaining = inner.windows.len(),
+                        "rate-limiter cleanup"
+                    );
                 }
             }
         });
@@ -116,14 +120,10 @@ impl SlidingWindowLimiter {
         let now = Instant::now();
         let config = &self.inner.config;
 
-        let mut entry = self
-            .inner
-            .windows
-            .entry(ip)
-            .or_insert_with(|| WindowState {
-                count: 0,
-                window_start: now,
-            });
+        let mut entry = self.inner.windows.entry(ip).or_insert_with(|| WindowState {
+            count: 0,
+            window_start: now,
+        });
 
         let state = entry.value_mut();
 

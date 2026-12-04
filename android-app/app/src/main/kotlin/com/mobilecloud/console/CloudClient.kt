@@ -1,9 +1,12 @@
 package com.mobilecloud.console
 
+import android.content.Context
 import android.net.InetAddresses
+import com.mobilecloud.security.SecureVault
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
 import java.io.ByteArrayOutputStream
@@ -58,20 +61,46 @@ internal class ConsoleOrigin private constructor(val host: String, val port: Int
     }
 }
 
-/** One in-memory cookie jar per connection, including while sign-in/pairing is staged. */
-class CloudClient internal constructor(internal val origin: ConsoleOrigin) {
+/**
+ * Session cookie jar per connection. When initialized with an Android [Context],
+ * session and CSRF cookies are persisted encrypted via [SecureVault]
+ * (AndroidKeyStore AES-256-GCM) scoped to [origin.authority] and wiped on
+ * explicit sign-out or expiry.
+ */
+class CloudClient internal constructor(
+    internal val origin: ConsoleOrigin,
+    private val context: Context? = null,
+) {
     private val lock = Any()
     private val cookies = LinkedHashMap<Pair<String, String>, HttpCookie>()
+    private val expiresAtMs = LinkedHashMap<Pair<String, String>, Long?>()
     private var closed = false
+
+    init {
+        restoreFromVault()
+    }
 
     internal fun close() = synchronized(lock) {
         closed = true
         cookies.clear()
+        expiresAtMs.clear()
+    }
+
+    internal fun clearPersistedSession() = synchronized(lock) {
+        cookies.clear()
+        expiresAtMs.clear()
+        context?.let { SecureVault.remove(it, VAULT_PREFS, origin.authority) }
     }
 
     /** Detach a single-use logout client without leaving the old client available for writes. */
     internal fun takeForLogout(): CloudClient = synchronized(lock) {
-        CloudClient(origin).also { it.cookies.putAll(cookies) }.also { close() }
+        CloudClient(origin, null).also {
+            it.cookies.putAll(cookies)
+            it.expiresAtMs.putAll(expiresAtMs)
+        }.also {
+            context?.let { ctx -> SecureVault.remove(ctx, VAULT_PREFS, origin.authority) }
+            close()
+        }
     }
 
     internal fun websocketCookie(path: String): String? = synchronized(lock) {
@@ -85,7 +114,14 @@ class CloudClient internal constructor(internal val origin: ConsoleOrigin) {
 
     private fun selectCookies(path: String): List<HttpCookie> {
         checkOpen()
-        cookies.values.removeAll { it.hasExpired() }
+        val now = System.currentTimeMillis()
+        val expiredKeys = cookies.entries.filter { (key, cookie) ->
+            cookie.hasExpired() || (expiresAtMs[key]?.let { it <= now } == true)
+        }.map { it.key }
+        expiredKeys.forEach {
+            cookies.remove(it)
+            expiresAtMs.remove(it)
+        }
         return cookies.values.filter { matchesPath(path, it.path) }.sortedByDescending { it.path.length }.distinctBy { it.name }
     }
 
@@ -95,6 +131,7 @@ class CloudClient internal constructor(internal val origin: ConsoleOrigin) {
 
     private fun saveCookies(path: String, headers: Map<String?, List<String>>) = synchronized(lock) {
         checkOpen()
+        val now = System.currentTimeMillis()
         for ((name, values) in headers) {
             if (!name.equals("Set-Cookie", ignoreCase = true)) continue
             for (header in values) {
@@ -107,8 +144,58 @@ class CloudClient internal constructor(internal val origin: ConsoleOrigin) {
                     if (domain != null && !domain.equals(origin.host, ignoreCase = true)) continue
                     cookie.path = cookie.path?.takeIf { it.startsWith('/') } ?: path.substringBeforeLast('/').ifEmpty { "/" }
                     val key = cookie.name to cookie.path
-                    if (cookie.value.isEmpty() || cookie.hasExpired()) cookies.remove(key)
-                    else if (cookies.size < 32 || key in cookies) cookies[key] = cookie
+                    if (cookie.value.isEmpty() || cookie.hasExpired()) {
+                        cookies.remove(key)
+                        expiresAtMs.remove(key)
+                    } else if (cookies.size < 32 || key in cookies) {
+                        cookies[key] = cookie
+                        expiresAtMs[key] = if (cookie.maxAge > 0) now + cookie.maxAge * 1000L else null
+                    }
+                }
+            }
+        }
+        persistToVault()
+    }
+
+    private fun persistToVault() {
+        val ctx = context ?: return
+        val arr = JSONArray()
+        for ((key, cookie) in cookies) {
+            if (cookie.hasExpired()) continue
+            arr.put(
+                JSONObject()
+                    .put("name", cookie.name)
+                    .put("value", cookie.value)
+                    .put("path", key.second)
+                    .put("expiresAt", expiresAtMs[key] ?: JSONObject.NULL),
+            )
+        }
+        if (arr.length() == 0) SecureVault.remove(ctx, VAULT_PREFS, origin.authority)
+        else SecureVault.putString(ctx, VAULT_PREFS, origin.authority, arr.toString())
+    }
+
+    private fun restoreFromVault() {
+        val ctx = context ?: return
+        val raw = SecureVault.getString(ctx, VAULT_PREFS, origin.authority) ?: return
+        val now = System.currentTimeMillis()
+        runCatching {
+            val arr = JSONArray(raw)
+            synchronized(lock) {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val name = obj.optString("name")
+                    val value = obj.optString("value")
+                    val cpath = obj.optString("path", "/").ifEmpty { "/" }
+                    val exp = if (obj.isNull("expiresAt")) null else obj.optLong("expiresAt")
+                    if (name !in COOKIE_NAMES || !COOKIE_VALUE.matches(value)) continue
+                    if (exp != null && exp <= now) continue
+                    val cookie = HttpCookie(name, value).apply {
+                        path = cpath
+                        if (exp != null) maxAge = ((exp - now) / 1000L).coerceAtLeast(1L)
+                    }
+                    val key = name to cpath
+                    cookies[key] = cookie
+                    expiresAtMs[key] = exp
                 }
             }
         }
@@ -132,6 +219,7 @@ class CloudClient internal constructor(internal val origin: ConsoleOrigin) {
             }
             val connection = URL("${origin.url}/api/$path").openConnection() as HttpsURLConnection
             try {
+                CloudPinning.sslSocketFactoryFor(origin.host)?.let { connection.sslSocketFactory = it }
                 connection.requestMethod = method
                 connection.connectTimeout = if (authenticated) 12_000 else 4_000
                 connection.readTimeout = if (authenticated) 20_000 else 4_000
@@ -156,6 +244,7 @@ class CloudClient internal constructor(internal val origin: ConsoleOrigin) {
                 }
                 val status = connection.responseCode
                 ensureActive()
+                if (status == 401 && authenticated) clearPersistedSession()
                 if (status !in 200..299) throw httpError(status)
                 val json = connection.inputStream.use { stream ->
                     val buffer = ByteArray(8192)
@@ -183,6 +272,7 @@ class CloudClient internal constructor(internal val origin: ConsoleOrigin) {
         }
 
     companion object {
+        private const val VAULT_PREFS = "mobilecloud_session_vault"
         private const val SESSION = "mc_session"
         private const val CSRF = "mc_csrf"
         private val COOKIE_NAMES = setOf(SESSION, CSRF, "mc_gate")

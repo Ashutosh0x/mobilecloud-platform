@@ -92,7 +92,10 @@ pub struct MemoryStore {
 
 impl Default for MemoryStore {
     fn default() -> Self {
-        Self { inner: RwLock::new(Snapshot::default()), persist_path: None }
+        Self {
+            inner: RwLock::new(Snapshot::default()),
+            persist_path: None,
+        }
     }
 }
 
@@ -114,7 +117,10 @@ impl MemoryStore {
         } else {
             Snapshot::default()
         };
-        Ok(Self { inner: RwLock::new(snapshot), persist_path: Some(path) })
+        Ok(Self {
+            inner: RwLock::new(snapshot),
+            persist_path: Some(path),
+        })
     }
 
     fn persist(&self, snapshot: &Snapshot) -> Result<(), StoreError> {
@@ -144,7 +150,12 @@ impl DnsStore for MemoryStore {
     }
 
     async fn get_zone(&self, domain: &str) -> Option<Zone> {
-        self.inner.read().await.zones.get(&wire::canonical_name(domain)).cloned()
+        self.inner
+            .read()
+            .await
+            .zones
+            .get(&wire::canonical_name(domain))
+            .cloned()
     }
 
     async fn create_zone(&self, zone: Zone) -> Result<Zone, StoreError> {
@@ -160,7 +171,10 @@ impl DnsStore for MemoryStore {
     async fn delete_zone(&self, domain: &str) -> Result<Zone, StoreError> {
         let domain = wire::canonical_name(domain);
         let mut inner = self.inner.write().await;
-        let removed = inner.zones.remove(&domain).ok_or(StoreError::ZoneNotFound(domain.clone()))?;
+        let removed = inner
+            .zones
+            .remove(&domain)
+            .ok_or(StoreError::ZoneNotFound(domain.clone()))?;
         inner.records.retain(|record| record.zone != domain);
         self.persist(&inner)?;
         Ok(removed)
@@ -168,9 +182,18 @@ impl DnsStore for MemoryStore {
 
     async fn list_records(&self, zone: &str) -> Vec<Record> {
         let zone = wire::canonical_name(zone);
-        let mut records: Vec<Record> =
-            self.inner.read().await.records.iter().filter(|r| r.zone == zone).cloned().collect();
-        records.sort_by(|a, b| (a.name.as_str(), a.rtype(), a.id).cmp(&(b.name.as_str(), b.rtype(), b.id)));
+        let mut records: Vec<Record> = self
+            .inner
+            .read()
+            .await
+            .records
+            .iter()
+            .filter(|r| r.zone == zone)
+            .cloned()
+            .collect();
+        records.sort_by(|a, b| {
+            (a.name.as_str(), a.rtype(), a.id).cmp(&(b.name.as_str(), b.rtype(), b.id))
+        });
         records
     }
 
@@ -229,7 +252,10 @@ impl DnsStore for MemoryStore {
             .records
             .iter()
             .position(|record| record.zone == zone && record.id == id)
-            .ok_or_else(|| StoreError::RecordNotFound { zone: zone.clone(), id })?;
+            .ok_or_else(|| StoreError::RecordNotFound {
+                zone: zone.clone(),
+                id,
+            })?;
         let removed = inner.records.remove(position);
         self.persist(&inner)?;
         Ok(removed)
@@ -253,22 +279,43 @@ mod tests {
     #[tokio::test]
     async fn zones_are_unique() {
         let store = MemoryStore::new();
-        store.create_zone(Zone::new("FurlPay.com", "ashutosh0x")).await.unwrap();
-        assert_eq!(store.get_zone("furlpay.com").await.unwrap().domain, "furlpay.com");
-        assert!(store.create_zone(Zone::new("furlpay.com", "other")).await.is_err());
+        store
+            .create_zone(Zone::new("FurlPay.com", "ashutosh0x"))
+            .await
+            .unwrap();
+        assert_eq!(
+            store.get_zone("furlpay.com").await.unwrap().domain,
+            "furlpay.com"
+        );
+        assert!(store
+            .create_zone(Zone::new("furlpay.com", "other"))
+            .await
+            .is_err());
         assert_eq!(store.list_zones().await.len(), 1);
     }
 
     #[tokio::test]
     async fn records_are_upserted_by_natural_key() {
         let store = MemoryStore::new();
-        store.create_zone(Zone::new("furlpay.com", "owner")).await.unwrap();
-        let first = store.put_record(a_record("@", "203.0.113.10")).await.unwrap();
-        let second = store.put_record(a_record("@", "203.0.113.10")).await.unwrap();
+        store
+            .create_zone(Zone::new("furlpay.com", "owner"))
+            .await
+            .unwrap();
+        let first = store
+            .put_record(a_record("@", "203.0.113.10"))
+            .await
+            .unwrap();
+        let second = store
+            .put_record(a_record("@", "203.0.113.10"))
+            .await
+            .unwrap();
         assert_eq!(first.id, second.id, "same natural key must update in place");
         assert_eq!(store.list_records("furlpay.com").await.len(), 1);
 
-        let third = store.put_record(a_record("@", "203.0.113.11")).await.unwrap();
+        let third = store
+            .put_record(a_record("@", "203.0.113.11"))
+            .await
+            .unwrap();
         assert_ne!(third.id, first.id);
         assert_eq!(store.list_records("furlpay.com").await.len(), 2);
     }
@@ -276,9 +323,18 @@ mod tests {
     #[tokio::test]
     async fn find_records_matches_on_the_fully_qualified_name() {
         let store = MemoryStore::new();
-        store.create_zone(Zone::new("furlpay.com", "owner")).await.unwrap();
-        store.put_record(a_record("api", "203.0.113.10")).await.unwrap();
-        store.put_record(a_record("@", "203.0.113.20")).await.unwrap();
+        store
+            .create_zone(Zone::new("furlpay.com", "owner"))
+            .await
+            .unwrap();
+        store
+            .put_record(a_record("api", "203.0.113.10"))
+            .await
+            .unwrap();
+        store
+            .put_record(a_record("@", "203.0.113.20"))
+            .await
+            .unwrap();
         assert_eq!(store.find_records("api.furlpay.com").await.len(), 1);
         assert_eq!(store.find_records("furlpay.com").await.len(), 1);
         assert!(store.find_records("nope.furlpay.com").await.is_empty());
@@ -287,8 +343,14 @@ mod tests {
     #[tokio::test]
     async fn deleting_a_zone_removes_its_records() {
         let store = MemoryStore::new();
-        store.create_zone(Zone::new("furlpay.com", "owner")).await.unwrap();
-        store.put_record(a_record("@", "203.0.113.10")).await.unwrap();
+        store
+            .create_zone(Zone::new("furlpay.com", "owner"))
+            .await
+            .unwrap();
+        store
+            .put_record(a_record("@", "203.0.113.10"))
+            .await
+            .unwrap();
         store.delete_zone("furlpay.com").await.unwrap();
         assert!(store.list_records("furlpay.com").await.is_empty());
         assert!(store.delete_zone("furlpay.com").await.is_err());
@@ -310,8 +372,14 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         {
             let store = MemoryStore::open(&path).unwrap();
-            store.create_zone(Zone::new("furlpay.com", "owner")).await.unwrap();
-            store.put_record(a_record("@", "203.0.113.10")).await.unwrap();
+            store
+                .create_zone(Zone::new("furlpay.com", "owner"))
+                .await
+                .unwrap();
+            store
+                .put_record(a_record("@", "203.0.113.10"))
+                .await
+                .unwrap();
         }
         let reopened = MemoryStore::open(&path).unwrap();
         assert_eq!(reopened.list_zones().await.len(), 1);

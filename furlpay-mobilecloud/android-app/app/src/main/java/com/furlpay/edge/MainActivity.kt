@@ -3,6 +3,7 @@ package com.furlpay.edge
 import android.Manifest
 import android.os.Build
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -29,7 +30,17 @@ class MainActivity : ComponentActivity() {
     private lateinit var viewModel: FurlPayViewModel
 
     private val notificationPermissionLauncher =
-        registerForActivityResult(ActivityResultContracts.RequestPermission()) { /* no-op */ }
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            // Surface denial: the edge notification cannot be posted without this,
+            // so the user must know the node will be less resilient.
+            if (!granted) {
+                Toast.makeText(
+                    this,
+                    R.string.notification_permission_denied,
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -65,7 +76,16 @@ class MainActivity : ComponentActivity() {
                         onTriggerManualSync = vm::triggerManualSync,
                         onQueuePaymentIntent = vm::queuePaymentIntent,
                         onOpenBatterySettings = ::openBatterySettings,
-                        onOpenOemAutoStart = ::openOemAutoStart
+                        onOpenOemAutoStart = ::openOemAutoStart,
+                        // Owner controls - the very same actions are also
+                        // available from the persistent notification.
+                        onStartNode = vm::startNode,
+                        onPauseNode = vm::pauseNode,
+                        onStopNode = vm::stopNode,
+                        // Device identity / session lifecycle.
+                        onRegisterDevice = vm::registerDevice,
+                        onRemoveDevice = vm::removeDevice,
+                        onLogout = vm::logoutSession
                     )
                 }
             }
@@ -85,11 +105,13 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun openBatterySettings() {
-        val launched = runCatching { startActivity(NodeProtectionHelper.requestBatteryExemptionIntent(this)) }
-            .isSuccess
-        if (!launched) {
-            runCatching { startActivity(NodeProtectionHelper.batteryOptimizationSettingsIntent()) }
-        }
+        // AND-13: read-only battery-optimization settings only. The restricted
+        // ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS direct-request flow (and its
+        // manifest permission) is intentionally not used so the app stays within
+        // Google Play policy. Fall back to App Details if the settings screen is
+        // unavailable on this OEM build.
+        runCatching { startActivity(NodeProtectionHelper.batteryOptimizationSettingsIntent()) }
+            .onFailure { runCatching { startActivity(NodeProtectionHelper.appDetailsIntent(this)) } }
     }
 
     private fun openOemAutoStart() {

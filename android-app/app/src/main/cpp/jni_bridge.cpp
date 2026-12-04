@@ -89,11 +89,23 @@ extern "C" {
 // PTY subsystem (com.mobilecloud.terminal.NativePtyController)
 // ---------------------------------------------------------------------------
 
+// Close any parent FDs (sockets, prefs, keystore binders, pipes) >= 3 so
+// the interactive child shell never inherits privileged descriptors.
+void close_inherited_fds(int max_limit = 4096) {
+    long max_fd = sysconf(_SC_OPEN_MAX);
+    if (max_fd < 0 || max_fd > max_limit) max_fd = max_limit;
+    for (int fd = 3; fd < static_cast<int>(max_fd); ++fd) {
+        close(fd);
+    }
+}
+
 extern "C" JNIEXPORT jint JNICALL
 Java_com_mobilecloud_terminal_NativePtyController_nativeSpawnPty(
         JNIEnv *env, jclass, jint rows, jint cols,
         jstring shellPath, jstring envHome, jstring envPath,
         jstring tmuxPath, jstring tmuxConf) {
+    if (rows < 1 || rows > 512) rows = 24;
+    if (cols < 1 || cols > 512) cols = 80;
     const char *shell = env->GetStringUTFChars(shellPath, nullptr);
     const char *home = env->GetStringUTFChars(envHome, nullptr);
     const char *path = env->GetStringUTFChars(envPath, nullptr);
@@ -118,6 +130,7 @@ Java_com_mobilecloud_terminal_NativePtyController_nativeSpawnPty(
     }
 
     if (child == 0) {
+        close_inherited_fds();
         // These preferences do not isolate the child from the app UID or
         // its resources. The local PTY is not a security boundary.
         apply_child_environment(home, path, shell);
@@ -180,6 +193,7 @@ Java_com_mobilecloud_terminal_NativePtyController_nativeWritePty(
 extern "C" JNIEXPORT jint JNICALL
 Java_com_mobilecloud_terminal_NativePtyController_nativeResizePty(
         JNIEnv *, jclass, jint fd, jint rows, jint cols) {
+    if (rows < 1 || rows > 512 || cols < 1 || cols > 512) return -EINVAL;
     struct winsize ws{};
     ws.ws_row = static_cast<unsigned short>(rows);
     ws.ws_col = static_cast<unsigned short>(cols);

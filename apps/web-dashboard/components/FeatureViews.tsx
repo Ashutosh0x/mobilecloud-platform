@@ -133,7 +133,7 @@ export function ProjectsView() {
 }
 
 export function DeploymentsView() {
-  const { state } = useCloud();
+  const { state, call, setToast } = useCloud();
   const [status, setStatus] = useState("All");
   const badges: Record<Deployment["status"], string> = { blocked: "warn", failed: "error", queued: "building", rolled_back: "info" };
   const rows = useFiltered(state.deployments, (d) => `${d.project} ${d.status} ${d.note}`).filter((d) => status === "All" || d.status === status);
@@ -154,16 +154,34 @@ export function DeploymentsView() {
       <GithubDeployments />
       <article className="panel">
         <table className="table">
-          <thead><tr><th>PROJECT</th><th>STATUS</th><th>WHEN</th><th>NOTE</th></tr></thead>
+          <thead><tr><th>PROJECT</th><th>STATUS</th><th>WHEN</th><th>NOTE</th><th>ACTION</th></tr></thead>
           <tbody>
-            {rows.map((d) => (
-              <tr key={d.id}>
-                <td>{d.project}</td>
-                <td><span className={`badge ${badges[d.status] ?? "warn"}`}>{d.status}</span></td>
-                <td><ClientTime ts={d.createdAt} /></td>
-                <td>{d.note}</td>
-              </tr>
-            ))}
+            {rows.map((d) => {
+              const proj = state.projects.find((p) => p.name === d.project || p.id === d.projectId);
+              const deployIdMatch = d.note.match(/dpl_[a-f0-9]{24}/i)?.[0] ?? d.id;
+              return (
+                <tr key={d.id}>
+                  <td>{d.project}</td>
+                  <td><span className={`badge ${badges[d.status] ?? "warn"}`}>{d.status}</span></td>
+                  <td><ClientTime ts={d.createdAt} /></td>
+                  <td>{d.note}</td>
+                  <td>
+                    {proj && d.status !== "blocked" ? (
+                      <button
+                        className="ghost"
+                        type="button"
+                        onClick={() => run(() => call(`deployments/${d.id}/rollback`, {
+                          method: "POST",
+                          body: JSON.stringify({ projectId: proj.id, deployId: deployIdMatch }),
+                        }), setToast, "Rollback requested")}
+                      >
+                        Rollback
+                      </button>
+                    ) : "—"}
+                  </td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
         {rows.length === 0 && <p className="empty">No deployment records match.</p>}
@@ -300,25 +318,60 @@ export function DomainsView() {
 export function DatabasesView() {
   const { state, call, setToast } = useCloud();
   const [name, setName] = useState("");
+  const [selectedDb, setSelectedDb] = useState("");
+  const [sql, setSql] = useState("SELECT key, value FROM _mobilecloud_meta;");
+  const [queryOut, setQueryOut] = useState<string | null>(null);
   const rows = useFiltered(state.databases, (d) => d.name);
+  const activeId = rows.find((d) => d.id === selectedDb)?.id ?? rows[0]?.id ?? "";
+
   return (
     <>
       <header className="page-head">
-        <div><h2>Databases</h2><p>Each database is an empty SQLite file on this server. Size is read from the filesystem.</p></div>
-        <form className="form-row" onSubmit={(e) => { e.preventDefault(); run(() => call("databases", { method: "POST", body: JSON.stringify({ name }) }), setToast, "Database file created"); setName(""); }}>
+        <div><h2>Databases</h2><p>Each database is an initialized SQLite file on this server. Size is read from the filesystem.</p></div>
+        <form className="form-row" onSubmit={(e) => { e.preventDefault(); run(() => call("databases", { method: "POST", body: JSON.stringify({ name }) }), setToast, "Database initialized"); setName(""); }}>
           <input aria-label="Database name" placeholder="ledger" value={name} onChange={(e) => setName(e.target.value)} required />
-          <button className="primary" type="submit">Create file</button>
+          <button className="primary" type="submit">Create database</button>
         </form>
       </header>
       <article className="panel">
         {rows.map((d) => (
           <div key={d.id} className="list-row">
-            <div className="name">{d.name}</div>
-            <div className="sub">{d.engine} · {d.bytes == null ? "file missing" : formatBytes(d.bytes)}</div>
+            <div>
+              <div className="name">{d.name}</div>
+              <div className="sub">{d.engine} · {d.bytes == null ? "file missing" : formatBytes(d.bytes)}</div>
+            </div>
+            <div className="form-row">
+              <a className="ghost" href={`/api/databases/${d.id}/download`}>Download</a>
+              <button className="danger" type="button" onClick={() => run(() => call(`databases/${d.id}`, { method: "DELETE" }), setToast, "Database removed")}>Delete</button>
+            </div>
           </div>
         ))}
         {rows.length === 0 && <p className="empty">No database files yet.</p>}
       </article>
+      {rows.length > 0 && (
+        <form className="panel" onSubmit={async (e) => {
+          e.preventDefault();
+          try {
+            const res = await call(`databases/${activeId}/query`, { method: "POST", body: JSON.stringify({ sql, readOnly: true }) });
+            setQueryOut(JSON.stringify(res, null, 2));
+          } catch (error) {
+            setQueryOut(error instanceof Error ? error.message : "Query failed");
+          }
+        }}>
+          <h3>Read-only SQL console</h3>
+          <div className="form-row">
+            <Select
+              ariaLabel="Database"
+              value={activeId}
+              options={rows.map((d) => ({ value: d.id, label: d.name }))}
+              onValueChange={setSelectedDb}
+            />
+            <input aria-label="SQL query" value={sql} onChange={(e) => setSql(e.target.value)} required />
+            <button className="primary" type="submit">Run query</button>
+          </div>
+          {queryOut && <pre className="code">{queryOut}</pre>}
+        </form>
+      )}
     </>
   );
 }
@@ -414,7 +467,18 @@ export function StorageView() {
         <button className="primary" type="submit">Upload</button>
       </form>
       <article className="panel">
-        {rows.map((o) => <div key={o.id} className="list-row"><div className="name">{o.bucket}/{o.key}</div><div className="sub">{formatBytes(o.bytes)} on disk</div></div>)}
+        {rows.map((o) => (
+          <div key={o.id} className="list-row">
+            <div>
+              <div className="name">{o.bucket}/{o.key}</div>
+              <div className="sub">{formatBytes(o.bytes)} on disk</div>
+            </div>
+            <div className="form-row">
+              <a className="ghost" href={`/api/storage/${o.id}/download`}>Download</a>
+              <button className="danger" type="button" onClick={() => run(() => call(`storage/${o.id}`, { method: "DELETE" }), setToast, "Object removed")}>Delete</button>
+            </div>
+          </div>
+        ))}
         {rows.length === 0 && <p className="empty">No objects stored.</p>}
       </article>
     </>
@@ -740,13 +804,22 @@ export function ShellPage() {
       <header className="page-head">
         <div>
           <h2>CloudShell</h2>
-          <p>Allowed commands: help, whoami, projects, deployments, metrics, zones. This is not a host shell.</p>
+          <p>Allowed commands: help, whoami, status, projects, deployments, domains, builds, databases, metrics, zones.</p>
         </div>
-        {cloudshellUrl ? (
-          <a className="primary" href={cloudshellUrl} target="_blank" rel="noopener noreferrer">
-            Open the full terminal →
-          </a>
-        ) : null}
+        <div className="form-row">
+          <button
+            className="ghost"
+            type="button"
+            onClick={() => void run(() => call("terminal/ticket", { method: "POST" }), setToast, "Terminal ticket minted")}
+          >
+            Mint PTY ticket
+          </button>
+          {cloudshellUrl ? (
+            <a className="primary" href={cloudshellUrl} target="_blank" rel="noopener noreferrer">
+              Open the full terminal →
+            </a>
+          ) : null}
+        </div>
       </header>
       <div className="term">
         {state.shell.map((row, i) => <div key={`${i}-${row.slice(0, 12)}`} className={row.startsWith("$") ? "cmd" : ""}>{row}</div>)}

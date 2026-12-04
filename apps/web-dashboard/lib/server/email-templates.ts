@@ -129,3 +129,49 @@ export function passwordResetEmail(code: string, ttlMinutes: number): BrandedEma
       "Security note: this code resets your MobileCloud password. If you did not request a password reset, ignore this message and your password stays unchanged — never share this code with anyone, including someone claiming to be MobileCloud support.",
   });
 }
+
+/** The email an invited collaborator receives when invited to a workspace team. */
+export function teamInviteEmail(input: {
+  inviteeName: string;
+  inviterName: string;
+  role: string;
+  inviteCode: string;
+  consoleUrl: string | null;
+}): BrandedEmail {
+  const cleanUrl = input.consoleUrl?.trim() || null;
+  const subject = `${BRAND} workspace invitation (${input.role})`;
+  const text = [
+    `${BRAND}`,
+    "",
+    `Hello ${input.inviteeName},`,
+    "",
+    `${input.inviterName} invited you to join their MobileCloud workspace as a ${input.role}.`,
+    ...(cleanUrl ? ["", `Sign in or register with this email address at: ${cleanUrl}`] : []),
+    `Invitation reference: ${input.inviteCode}`,
+    "",
+    "If you were not expecting this invitation, you can safely ignore this message.",
+  ].join("\n");
+
+  const html = `<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escapeHtml(subject)}</title></head>
+<body style="margin:0;padding:0;background:${SURFACE};font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:${SURFACE};padding:32px 16px;">
+<tr><td align="center">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:480px;background:#ffffff;border:1px solid ${LINE};border-radius:12px;">
+  <tr><td style="padding:28px 32px 8px 32px;">
+    <div style="font-size:20px;font-weight:700;color:${INK};letter-spacing:-0.02em;">Mobile<span style="color:${ACCENT};">Cloud</span></div>
+  </td></tr>
+  <tr><td style="padding:8px 32px 24px 32px;">
+    <p style="margin:0 0 12px 0;font-size:15px;line-height:1.5;color:${INK};">Hello ${escapeHtml(input.inviteeName)},</p>
+    <p style="margin:0 0 16px 0;font-size:14px;line-height:1.5;color:${MUTED};">${escapeHtml(input.inviterName)} invited you to collaborate on MobileCloud with the <strong style="color:${INK};">${escapeHtml(input.role)}</strong> role.</p>
+    ${cleanUrl ? `<p style="margin:0 0 16px 0;font-size:13px;"><a href="${escapeHtml(cleanUrl)}" style="color:${ACCENT};">Open MobileCloud Console</a></p>` : ""}
+    <p style="margin:0;font-size:12px;color:${MUTED};">Invitation code: <code>${escapeHtml(input.inviteCode)}</code></p>
+  </td></tr>
+</table>
+</td></tr>
+</table>
+</body>
+</html>`;
+  return { subject, text, html };
+}

@@ -1,0 +1,56 @@
+# ============================================================================
+# Cloudflare named-tunnel configuration - furlpay.com dual platform
+# ============================================================================
+# Two supported ways to run this tunnel:
+#
+#   A) Dashboard-managed (token). In Zero Trust -> Networks -> Tunnels create a
+#      tunnel, add the four "Public hostnames" listed below, and run:
+#          cloudflared tunnel run --token <TOKEN>
+#      (scripts\start-all.ps1 does this when CLOUDFLARE_TUNNEL_TOKEN is set.)
+#
+#   B) Locally-managed (this file). Run once:
+#          cloudflared tunnel login
+#          cloudflared tunnel create furlpay-dual
+#      then set `tunnel:` and `credentials-file:` below and run:
+#          cloudflared tunnel --config config.yml run
+#
+# In case (A) the ingress below is configured in the dashboard instead; keep
+# the two in sync. Do NOT point a hostname anywhere except 127.0.0.1.
+# ============================================================================
+
+tunnel: REPLACE_WITH_TUNNEL_ID
+credentials-file: ./scripts/.runtime/cloudflared/REPLACE_WITH_TUNNEL_ID.json
+
+# Applied to every origin request below.
+originRequest:
+  connectTimeout: 30s
+  # The apps read the real client IP from Cloudflare's forwarded headers and
+  # trust exactly one hop (FURLPAY_TRUSTED_PROXY_HOPS=1 / MOBILECLOUD_TRUST_PROXY=1).
+  httpHostHeader: ""          # keep the original Host header (do not rewrite)
+  originServerName: ""        # local plain-HTTP origins need no TLS SNI
+
+ingress:
+  # --- FurlPay web app (Next.js) : apex + www -------------------------------
+  - hostname: furlpay.com
+    service: http://127.0.0.1:3000
+  - hostname: www.furlpay.com
+    service: http://127.0.0.1:3000
+
+  # --- MobileCloud identity console on auth.furlpay.com ---------------------
+  # The realtime WebSocket gateway is a separate loopback port, so route its
+  # path explicitly. WebSockets tunnel over the same HTTP service.
+  - hostname: auth.furlpay.com
+    path: ^/api/realtime$
+    service: http://127.0.0.1:3231
+  - hostname: auth.furlpay.com
+    service: http://127.0.0.1:3230
+
+  # --- MobileCloud console subdomain ---------------------------------------
+  - hostname: console.furlpay.com
+    path: ^/api/realtime$
+    service: http://127.0.0.1:3231
+  - hostname: console.furlpay.com
+    service: http://127.0.0.1:3230
+
+  # --- Everything else ------------------------------------------------------
+  - service: http_status:404

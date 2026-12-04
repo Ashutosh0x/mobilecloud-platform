@@ -83,4 +83,27 @@ class SyncFramesTest {
         assertEquals(InboundFrame.Unknown, SyncFrames.parseInbound("{not valid json"))
         assertEquals(InboundFrame.Unknown, SyncFrames.parseInbound("""{"type":"SOMETHING_ELSE"}"""))
     }
+
+    @Test
+    fun lenientJsonIsRejectedByStrictDecoder() {
+        // AND-10: the wire decoder must not coerce malformed/unquoted JSON.
+        assertEquals(InboundFrame.Unknown, SyncFrames.parseInbound("""{type:"SYNC_CAUGHT_UP"}"""))
+    }
+
+    @Test
+    fun oversizedFrameIsRejectedBeforeParsing() {
+        val oversized = """{"type":"SYNC_DELTAS","pad":"""" +
+            "a".repeat(SyncFrames.MAX_INBOUND_FRAME_CHARS) + """}"""
+        assertTrue(oversized.length > SyncFrames.MAX_INBOUND_FRAME_CHARS)
+        assertEquals(InboundFrame.Unknown, SyncFrames.parseInbound(oversized))
+    }
+
+    @Test
+    fun leaseResponseIsDecodedButPlainBodyIsNot() {
+        val lease = SyncFrames.decodeLease("""{"lease_token":"tok-1","expires_at":1700000123}""")
+        assertEquals("tok-1", lease?.leaseToken)
+        assertEquals(1700000123L, lease?.expiresAt)
+        // A non-JSON body must not throw and must not be mis-parsed as a lease.
+        assertEquals(null, SyncFrames.decodeLease("<html>503</html>"))
+    }
 }

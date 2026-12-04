@@ -1,7 +1,7 @@
 import { readdirSync, statSync } from "node:fs";
 import { isIP } from "node:net";
 import { join } from "node:path";
-import { createHash } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { newId } from "./db.ts";
 import { lookupGeo } from "./geo.ts";
@@ -150,10 +150,39 @@ type Rule = {
  * back, so the server stores no challenge state. A failed or absent solution
  * keeps the request challenged (401) rather than allowing it.
  */
-const POW_DIFFICULTY = Number(process.env.MOBILECLOUD_FW_POW_DIFFICULTY ?? 4);
+const POW_DIFFICULTY = Number(process.env.MOBILECLOUD_FW_POW_DIFFICULTY ?? 12);
+const POW_SECRET = process.env.MOBILECLOUD_POW_SECRET?.trim() || randomBytes(32).toString("hex");
+const POW_WINDOW_MS = 60_000;
 
-function verifyPow(nonce: string, solution: string, difficulty = POW_DIFFICULTY): boolean {
+function signPowNonce(owner: string, ruleId: string, ip: string, bucket: number): string {
+  const mac = createHmac("sha256", POW_SECRET)
+    .update(`${owner}:${ruleId}:${ip}:${bucket}`)
+    .digest("hex")
+    .slice(0, 24);
+  return `${bucket}.${mac}`;
+}
+
+function verifyPow(
+  nonce: string,
+  solution: string,
+  owner: string,
+  ruleId: string,
+  ip: string,
+  difficulty = POW_DIFFICULTY,
+): boolean {
   if (!nonce || !solution || difficulty < 0) return false;
+  const dot = nonce.indexOf(".");
+  if (dot <= 0) return false;
+  const bucketStr = nonce.slice(0, dot);
+  const tag = nonce.slice(dot + 1);
+  if (!/^\d+$/.test(bucketStr) || !/^[a-f0-9]{24}$/i.test(tag)) return false;
+  const bucket = Number(bucketStr);
+  const nowBucket = Math.floor(Date.now() / POW_WINDOW_MS);
+  // Accept current or immediately preceding 60s bucket only.
+  if (bucket !== nowBucket && bucket !== nowBucket - 1) return false;
+  const expected = signPowNonce(owner, ruleId, ip, bucket);
+  if (nonce !== expected) return false;
+
   const digest = createHash("sha256").update(`${nonce}${solution}`).digest();
   let bits = 0;
   for (const byte of digest) {
@@ -175,13 +204,18 @@ export function inspectRequest(
   const ctx = requestContext(req, path);
   const powNonce = req.headers.get("x-mc-challenge-nonce")?.trim() ?? "";
   const powSolution = req.headers.get("x-mc-challenge-solution")?.trim() ?? "";
-  const powSolved = powNonce !== "" && verifyPow(powNonce, powSolution);
   const rules = db.prepare(
     "SELECT id, name, action, match_key, match_op, match_value, header_name, limit_count, window_sec, enabled, priority FROM firewall_rules WHERE owner_id = ? AND enabled = 1 ORDER BY priority ASC, created_at ASC",
   ).all(owner) as Rule[];
   for (const rule of rules) {
     if (!matches(rule, ctx)) continue;
-    if (rule.action === "challenge" && powSolved) continue;
+    if (
+      rule.action === "challenge" &&
+      powNonce !== "" &&
+      verifyPow(powNonce, powSolution, owner, rule.id, ctx.ip)
+    ) {
+      continue;
+    }
     const ip = ctx.ip;
     const userAgent = ctx.userAgent.slice(0, 180) || null;
     const host = ctx.host || null;
@@ -206,7 +240,7 @@ export function inspectRequest(
     ).run(newId(), owner, rule.id, rule.action, ctx.path, ip, Date.now(), userAgent, host, ja4, method, requestId);
     if (rule.action === "deny") return { status: 403, error: `Blocked by firewall rule "${rule.name}"` };
     if (rule.action === "challenge") {
-      const nonce = createHash("sha256").update(`${owner}:${rule.id}:${Math.floor(Date.now() / 60_000)}:${ip}`).digest("hex").slice(0, 24);
+      const nonce = signPowNonce(owner, rule.id, ip, Math.floor(Date.now() / POW_WINDOW_MS));
       return {
         status: 401,
         error: `Firewall challenge required by "${rule.name}"`,

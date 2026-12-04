@@ -163,7 +163,7 @@ export function verifyOtp(
   }
   const code = input.code.trim();
   if (!/^\d{6}$/.test(code)) {
-    throw new OtpError("invalid", "Enter the six-digit code from the email.", { status: 400 });
+    throw new OtpError("invalid", "This code is not valid. Request a new one.", { status: 400 });
   }
   if (!storedMatches(code, row.code_hash)) {
     const attempts = row.attempts + 1;
@@ -172,7 +172,7 @@ export function verifyOtp(
       throw new OtpError("too_many_attempts", "Too many incorrect codes. Request a new one and try again.", { status: 429 });
     }
     db.prepare("UPDATE email_otps SET attempts = ? WHERE id = ?").run(attempts, row.id);
-    throw new OtpError("invalid", "That code is not correct.", { status: 400 });
+    throw new OtpError("invalid", "This code is not valid. Request a new one.", { status: 400 });
   }
   if (input.consume ?? true) {
     db.prepare("UPDATE email_otps SET consumed_at = ? WHERE id = ?").run(now, row.id);

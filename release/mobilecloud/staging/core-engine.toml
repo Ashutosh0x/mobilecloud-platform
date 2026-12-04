@@ -1,0 +1,19 @@
+﻿# MobileCloud Core Engine - node configuration template.
+#
+# The installer copies this file to %ProgramData%\MobileCloud\core-engine.toml.
+# Secrets MUST NOT be stored here; reference them through environment
+# variables that the service account can read.
+
+[engine]
+bind_address = "127.0.0.1:8081"
+data_dir = "C:\\ProgramData\\MobileCloud\\data"
+log_level = "info"
+
+[cloud]
+# The control plane endpoint. The supervisor probes this for reachability.
+control_plane_url = "https://control.furlpay.example"
+
+[security]
+# mTLS material issued by the enrolment endpoint, never committed to git.
+cert_path = "C:\\ProgramData\\MobileCloud\\data\\node.crt"
+key_path  = "C:\\ProgramData\\MobileCloud\\data\\node.key"

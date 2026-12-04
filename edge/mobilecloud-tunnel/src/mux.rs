@@ -78,7 +78,7 @@ where
                 Poll::Pending
             }
             Poll::Ready(Some(Err(e))) => {
-                Poll::Ready(Err(io::Error::new(io::ErrorKind::Other, e.to_string())))
+                Poll::Ready(Err(io::Error::other(e.to_string())))
             }
             Poll::Pending => Poll::Pending,
         }
@@ -94,37 +94,29 @@ where
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
-        let msg = Message::Binary(buf.to_vec().into());
+        let msg = Message::Binary(buf.to_vec());
         match Pin::new(&mut self.inner).poll_ready(cx) {
-            Poll::Ready(Ok(())) => {
-                match Pin::new(&mut self.inner).start_send(msg) {
-                    Ok(()) => Poll::Ready(Ok(buf.len())),
-                    Err(e) => Poll::Ready(Err(io::Error::new(io::ErrorKind::Other, e.to_string()))),
-                }
-            }
+            Poll::Ready(Ok(())) => match Pin::new(&mut self.inner).start_send(msg) {
+                Ok(()) => Poll::Ready(Ok(buf.len())),
+                Err(e) => Poll::Ready(Err(io::Error::other(e.to_string()))),
+            },
             Poll::Ready(Err(e)) => {
-                Poll::Ready(Err(io::Error::new(io::ErrorKind::Other, e.to_string())))
+                Poll::Ready(Err(io::Error::other(e.to_string())))
             }
             Poll::Pending => Poll::Pending,
         }
     }
 
-    fn poll_flush(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-    ) -> Poll<io::Result<()>> {
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         Pin::new(&mut self.inner)
             .poll_flush(cx)
-            .map_err(|e| io::Error::new(io::ErrorKind::Other, e.to_string()))
+            .map_err(|e| io::Error::other(e.to_string()))
     }
 
-    fn poll_close(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-    ) -> Poll<io::Result<()>> {
+    fn poll_close(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         Pin::new(&mut self.inner)
             .poll_close(cx)
-            .map_err(|e| io::Error::new(io::ErrorKind::Other, e.to_string()))
+            .map_err(|e| io::Error::other(e.to_string()))
     }
 }
 
@@ -163,12 +155,8 @@ impl TunnelMux {
         cfg.set_max_buffer_size(16 * 1024 * 1024); // 16 MiB
 
         let conn = match mode {
-            YamuxMode::Client => {
-                yamux::Connection::new(ws_adapter, cfg, yamux::Mode::Client)
-            }
-            YamuxMode::Server => {
-                yamux::Connection::new(ws_adapter, cfg, yamux::Mode::Server)
-            }
+            YamuxMode::Client => yamux::Connection::new(ws_adapter, cfg, yamux::Mode::Client),
+            YamuxMode::Server => yamux::Connection::new(ws_adapter, cfg, yamux::Mode::Server),
         };
 
         let control = conn.control();

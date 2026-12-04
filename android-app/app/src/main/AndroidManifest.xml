@@ -74,6 +74,18 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="mobilecloud" android:host="login" />
+            </intent-filter>
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="furlpay.com" android:pathPrefix="/login" />
+            </intent-filter>
         </activity>
         <!-- The QR scanner screen (`com.journeyapps.barcodescanner.CaptureActivity`)
              is declared by the zxing-android-embedded manifest and merged in,

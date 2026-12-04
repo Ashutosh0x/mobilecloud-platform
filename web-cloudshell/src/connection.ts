@@ -59,21 +59,38 @@ function httpBase(): string {
   return `${protocol}//${location.host}`;
 }
 
-function toWebSocket(raw: string): string {
+function isLoopbackHost(hostname: string): boolean {
+  const clean = hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  return clean === 'localhost' || clean === '127.0.0.1' || clean === '::1';
+}
+
+function validateEndpointUrl(raw: string, allowedProtocols: string[]): URL {
   const url = new URL(raw, httpBase());
+  if (url.username || url.password || url.hash) {
+    throw new Error('terminal endpoint URL must not include credentials or fragments');
+  }
+  if (!allowedProtocols.includes(url.protocol)) {
+    throw new Error(`terminal endpoint scheme must be ${allowedProtocols.join('/')}, got ${url.protocol}`);
+  }
+  const sameHost = url.hostname === location.hostname;
+  if (!sameHost && !isLoopbackHost(url.hostname) && url.protocol !== 'wss:' && url.protocol !== 'https:') {
+    throw new Error('remote terminal endpoint must use TLS (wss:// / https://)');
+  }
+  return url;
+}
+
+function toWebSocket(raw: string): string {
+  const url = validateEndpointUrl(raw, ['http:', 'https:', 'ws:', 'wss:']);
   if (url.protocol === 'http:') url.protocol = 'ws:';
   if (url.protocol === 'https:') url.protocol = 'wss:';
-  if (url.protocol !== 'ws:' && url.protocol !== 'wss:') {
-    throw new Error(`terminal gateway must be ws:// or wss://, got ${url.protocol}`);
-  }
   return url.toString();
 }
 
 /**
  * Resolve the gateway/ticket endpoints from (highest priority first):
- *   1. `globalThis.MOBILECLOUD_TERMINAL`
+ *   1. `globalThis.MOBILECLOUD_TERMINAL` (validated)
  *   2. `<meta name="mobilecloud-terminal-gateway">` / `…-ticket`
- *   3. same-origin defaults (`/terminal/ws`, `/terminal/ticket`)
+ *   3. same-origin / dashboard proxy defaults (`/terminal/ws`, `/terminal/ticket`)
  */
 export function resolveEndpoint(overrides: EndpointOverrides = {}): Endpoint {
   const configured = { ...globalOverrides(), ...overrides };
@@ -87,26 +104,40 @@ export function resolveEndpoint(overrides: EndpointOverrides = {}): Endpoint {
     `${httpBase()}/terminal/ticket`;
   return {
     gateway: toWebSocket(gateway),
-    ticket: new URL(ticket, httpBase()).toString(),
+    ticket: validateEndpointUrl(ticket, ['http:', 'https:']).toString(),
     protocols: DEFAULT_PROTOCOLS,
   };
 }
 
-async function fetchTicket(endpoint: Endpoint): Promise<string> {
+function readCsrfCookieValue(): string | null {
+  for (const part of document.cookie.split(';')) {
+    const [k, ...rest] = part.trim().split('=');
+    if (k === 'mc_csrf') return decodeURIComponent(rest.join('='));
+  }
+  return null;
+}
+
+async function fetchTicket(endpoint: Endpoint): Promise<{ ticket: string; gateway?: string }> {
+  const headers: Record<string, string> = { accept: 'application/json' };
+  const csrf = readCsrfCookieValue();
+  if (csrf) headers['x-mc-csrf'] = csrf;
   const response = await fetch(endpoint.ticket, {
     method: 'POST',
-    credentials: 'same-origin',
+    credentials: 'include',
     cache: 'no-store',
-    headers: { accept: 'application/json' },
+    headers,
   });
   if (!response.ok) {
     throw new Error(`ticket endpoint returned ${response.status}`);
   }
-  const payload = (await response.json()) as { ticket?: unknown };
+  const payload = (await response.json()) as { ticket?: unknown; gateway?: unknown };
   if (typeof payload.ticket !== 'string' || !/^[0-9a-f]{64}$/i.test(payload.ticket)) {
     throw new Error('ticket endpoint returned an invalid ticket');
   }
-  return payload.ticket;
+  return {
+    ticket: payload.ticket,
+    gateway: typeof payload.gateway === 'string' && payload.gateway ? toWebSocket(payload.gateway) : undefined,
+  };
 }
 
 export class TerminalConnection {
@@ -137,17 +168,17 @@ export class TerminalConnection {
   async connect(): Promise<void> {
     if (this.disposed) return;
     this.emit(this.hasOpened ? 'reconnecting' : 'connecting');
-    let ticket: string;
+    let minted: { ticket: string; gateway?: string };
     try {
-      ticket = await fetchTicket(this.endpoint);
+      minted = await fetchTicket(this.endpoint);
     } catch (error) {
       this.fail(error instanceof Error ? error.message : 'could not obtain a terminal ticket');
       return;
     }
     if (this.disposed) return;
 
-    const url = new URL(this.endpoint.gateway);
-    url.searchParams.set('ticket', ticket);
+    const url = new URL(minted.gateway ?? this.endpoint.gateway);
+    url.searchParams.set('ticket', minted.ticket);
 
     let socket: WebSocket;
     try {

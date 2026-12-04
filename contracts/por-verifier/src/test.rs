@@ -52,7 +52,7 @@ fn sorted_pubkeys(keys: &[SigningKey]) -> std::vec::Vec<(usize, [u8; 32])> {
         .enumerate()
         .map(|(i, k)| (i, k.verifying_key().to_bytes()))
         .collect();
-    indexed.sort_by(|a, b| a.1.cmp(&b.1));
+    indexed.sort_by_key(|a| a.1);
     indexed
 }
 
@@ -227,7 +227,7 @@ fn signatures_for_epoch(
             }
         })
         .collect();
-    entries.sort_by(|a, b| a.public_key.to_array().cmp(&b.public_key.to_array()));
+    entries.sort_by_key(|a| a.public_key.to_array());
     let mut out = Vec::new(env);
     for sig in entries {
         out.push_back(sig);
@@ -346,7 +346,7 @@ fn unauthorized_signer_rejected() {
     // SIGNER-REGISTRY check is the path that rejects the rogue device
     // (the order guard itself is covered by the duplicate/unordered tests).
     let mut entries: std::vec::Vec<NodeSignature> = sigs.into_iter().collect();
-    entries.sort_by(|a, b| a.public_key.to_array().cmp(&b.public_key.to_array()));
+    entries.sort_by_key(|a| a.public_key.to_array());
     let mut ordered = Vec::new(&env);
     for s in entries {
         ordered.push_back(s);
@@ -374,7 +374,7 @@ fn forged_signature_fails_verification() {
     });
     // Sort to keep ascending order so we reach the crypto check, not the order check.
     let mut entries: std::vec::Vec<NodeSignature> = sigs.into_iter().collect();
-    entries.sort_by(|a, b| a.public_key.to_array().cmp(&b.public_key.to_array()));
+    entries.sort_by_key(|a| a.public_key.to_array());
     let mut ordered = Vec::new(&env);
     for sig in entries {
         ordered.push_back(sig);
@@ -503,8 +503,8 @@ fn status_tiers_follow_basis_point_thresholds() {
     // (reserves, expected_status): 10,000 / 9,950 / 9,950 / 9,900 bps.
     let cases: [(u128, &str); 4] = [
         (1_000_000 * SHARE, "HEALTHY"),
-        (999_500 * SHARE, "WARNING"), // 9,995 bps
-        (995_000 * SHARE, "WARNING"), // 9,950 bps (boundary, inclusive)
+        (999_500 * SHARE, "WARNING"),  // 9,995 bps
+        (995_000 * SHARE, "WARNING"),  // 9,950 bps (boundary, inclusive)
         (990_000 * SHARE, "CRITICAL"), // 9,900 bps
     ];
     for (case_idx, (reserves, expected)) in cases.iter().enumerate() {
@@ -651,7 +651,16 @@ fn ten_thousand_classification_cases() {
         if case <= FULL_SUBMITS {
             submitted += 1;
             let sigs = signatures_for(&env, &keys, &[0, 1, 2], submitted, reserves, supply);
-            submit(&env, &contract_id, &asset, submitted, reserves, supply, sigs).unwrap();
+            submit(
+                &env,
+                &contract_id,
+                &asset,
+                submitted,
+                reserves,
+                supply,
+                sigs,
+            )
+            .unwrap();
             let (status, bps, seq) = env.as_contract(&contract_id, || {
                 HardenedProofOfReserveContract::get_solvency_state(env.clone(), asset.clone())
             });
@@ -662,7 +671,10 @@ fn ten_thousand_classification_cases() {
             // Pure arithmetic mirror — contract-identical derivation.
             let ratio = (reserves * 10_000u128 / supply) as u32;
             assert_eq!(ratio, expected_bps, "case {case}");
-            assert!(ratio >= 8_000 && ratio <= 13_000, "case {case}: generator drift");
+            assert!(
+                (8_000..=13_000).contains(&ratio),
+                "case {case}: generator drift"
+            );
         }
     }
     assert_eq!(submitted, FULL_SUBMITS);
@@ -743,7 +755,7 @@ fn g7_def_01_default_policy_matches_baseline_boundaries() {
             &asset,
             (idx + 1) as u64,
             *bps,
-            *expected,
+            expected,
         );
     }
 }
@@ -782,7 +794,7 @@ fn g7_set_01_custom_policy_9000_8000_reclassifies_boundaries() {
             &asset,
             (idx + 1) as u64,
             *bps,
-            *expected,
+            expected,
         );
     }
 }

@@ -33,7 +33,13 @@ struct Cli {
     server: Option<String>,
 
     /// Saved credential profile to use.
-    #[arg(long, global = true, value_name = "NAME", default_value = "default", env = "MOBILECLOUD_PROFILE")]
+    #[arg(
+        long,
+        global = true,
+        value_name = "NAME",
+        default_value = "default",
+        env = "MOBILECLOUD_PROFILE"
+    )]
     profile: String,
 
     #[command(subcommand)]
@@ -117,7 +123,11 @@ fn main() {
 
 fn run(cli: Cli) -> Result<()> {
     match cli.command {
-        Command::Login { method, no_browser, scope } => {
+        Command::Login {
+            method,
+            no_browser,
+            scope,
+        } => {
             let saved = config::Credentials::load()?;
             let server = match cli.server.as_deref() {
                 Some(server) => server.to_string(),

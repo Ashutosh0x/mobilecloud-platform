@@ -10,5 +10,6 @@ async function go(req: Request, ctx: { params: Promise<{ path: string[] }> }) {
 
 export const GET = go;
 export const POST = go;
+export const PUT = go;
 export const PATCH = go;
 export const DELETE = go;

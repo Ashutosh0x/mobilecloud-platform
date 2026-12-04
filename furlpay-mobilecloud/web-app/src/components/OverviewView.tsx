@@ -1,16 +1,34 @@
 import { useEffect, useState } from 'react';
-import { fetchBalances, getCachedBalances, type CachedBalances } from '../syncClient';
+import {
+  fetchBalances,
+  getCachedBalances,
+  type CachedBalances,
+  type SocketStatus,
+} from '../syncClient';
 
 export interface OverviewViewProps {
   online: boolean;
   lastSyncedAt: number | null;
+  socketStatus: SocketStatus;
+  onRetrySync: () => void;
 }
 
 function formatCents(cents: number, currency: string): string {
   return new Intl.NumberFormat(undefined, { style: 'currency', currency }).format(cents / 100);
 }
 
-export function OverviewView({ online, lastSyncedAt }: OverviewViewProps) {
+function socketLabel(status: SocketStatus): string {
+  if (status.connected) return 'Sync socket connected — new deltas stream live.';
+  if (status.reconnectExhausted) return 'Sync socket gave up reconnecting.';
+  return 'Sync socket reconnecting…';
+}
+
+export function OverviewView({
+  online,
+  lastSyncedAt,
+  socketStatus,
+  onRetrySync,
+}: OverviewViewProps) {
   const [balances, setBalances] = useState<CachedBalances | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -78,6 +96,14 @@ export function OverviewView({ online, lastSyncedAt }: OverviewViewProps) {
         <p className="muted">
           {online ? 'Connected — new deltas stream live from the Sync Coordinator.' : 'Offline — mutations are queued locally and replayed on reconnect.'}
         </p>
+        <p className="muted" data-socket-connected={socketStatus.connected}>
+          {socketLabel(socketStatus)}
+        </p>
+        {socketStatus.reconnectExhausted && (
+          <button className="btn" onClick={onRetrySync}>
+            Reconnect
+          </button>
+        )}
       </div>
 
       {notice && <div className="notice">{notice}</div>}

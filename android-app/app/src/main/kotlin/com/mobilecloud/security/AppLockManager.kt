@@ -5,7 +5,8 @@ import android.os.SystemClock
 
 /** Device-local UI privacy gate. It does not authorize keys or API requests. */
 object AppLockManager {
-    private const val PREFS = "app_lock"
+    private const val LEGACY_PREFS = "app_lock"
+    private const val PREFS = "app_lock_vault"
     private const val KEY_ENABLED = "enabled"
     private const val AUTO_LOCK_TIMEOUT_MS = 60_000L
 
@@ -14,12 +15,24 @@ object AppLockManager {
     private var authenticated = false
     private var graceDeadlineMs: Long? = null
 
-    fun isEnabled(context: Context): Boolean = prefs(context).getBoolean(KEY_ENABLED, false)
+    fun isEnabled(context: Context): Boolean {
+        val sealed = SecureVault.getString(context, PREFS, KEY_ENABLED)
+        if (sealed != null) return sealed == "1"
+        val legacy = context.getSharedPreferences(LEGACY_PREFS, Context.MODE_PRIVATE)
+        if (legacy.contains(KEY_ENABLED)) {
+            val value = legacy.getBoolean(KEY_ENABLED, false)
+            SecureVault.putString(context, PREFS, KEY_ENABLED, if (value) "1" else "0")
+            legacy.edit().clear().apply()
+            return value
+        }
+        return false
+    }
 
     fun setEnabled(context: Context, enabled: Boolean) {
         authenticated = false
         graceDeadlineMs = null
-        prefs(context).edit().putBoolean(KEY_ENABLED, enabled).apply()
+        SecureVault.putString(context, PREFS, KEY_ENABLED, if (enabled) "1" else "0")
+        context.getSharedPreferences(LEGACY_PREFS, Context.MODE_PRIVATE).edit().clear().apply()
     }
 
     fun markBackgrounded() {
@@ -39,6 +52,4 @@ object AppLockManager {
         if (deadline != null && SystemClock.elapsedRealtime() >= deadline) authenticated = false
         return !authenticated
     }
-
-    private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 }

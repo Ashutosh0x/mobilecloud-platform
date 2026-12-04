@@ -26,7 +26,7 @@ class MainActivity : FragmentActivity() {
         // them out of screenshots, screen recording and the recents thumbnail.
         window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
         locked = AppLockManager.shouldLock(this)
-        approval = AuthRequestIntent.read(this, intent)
+        approval = readApproval(intent)
         val consolePrefs = getSharedPreferences("mobilecloud_console", MODE_PRIVATE)
 
         setContent {
@@ -50,8 +50,18 @@ class MainActivity : FragmentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        approval = AuthRequestIntent.read(this, intent)
+        approval = readApproval(intent)
     }
+
+    private fun readApproval(intent: Intent): LoginApprovalRequest? =
+        AuthRequestIntent.read(this, intent) ?: run {
+            if (intent.action == Intent.ACTION_VIEW) {
+                val data = intent.dataString
+                if (data != null && data.startsWith("mobilecloud://login", ignoreCase = true)) {
+                    LoginApprovalRequest.parse(data)
+                } else null
+            } else null
+        }
 
     override fun onStart() {
         super.onStart()

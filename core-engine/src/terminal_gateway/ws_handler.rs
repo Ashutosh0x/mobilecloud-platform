@@ -188,7 +188,7 @@ pub fn normalize_origin(value: &str) -> Option<String> {
 
 /// True when the browser `Origin` is safe for this handshake: either the same
 /// origin that addressed the request (`Host`), or an operator-configured one.
-fn origin_trusted(origin: &str, headers: &HeaderMap, allowlist: &[String]) -> bool {
+pub(crate) fn origin_trusted(origin: &str, headers: &HeaderMap, allowlist: &[String]) -> bool {
     let Some(origin) = normalize_origin(origin) else {
         return false;
     };
@@ -198,7 +198,10 @@ fn origin_trusted(origin: &str, headers: &HeaderMap, allowlist: &[String]) -> bo
     same_origin_as_host(&origin, headers)
 }
 
-fn same_origin_as_host(origin: &str, headers: &HeaderMap) -> bool {
+pub(crate) fn same_origin_as_host(origin: &str, headers: &HeaderMap) -> bool {
+    let Some(normalized_origin) = normalize_origin(origin) else {
+        return false;
+    };
     let Some(host) = headers
         .get(header::HOST)
         .and_then(|value| value.to_str().ok())
@@ -209,17 +212,10 @@ fn same_origin_as_host(origin: &str, headers: &HeaderMap) -> bool {
     if host.is_empty() || host.contains(['/', '\\', '@', '?', '#']) {
         return false;
     }
-    let lower = origin.to_ascii_lowercase();
-    // Default ports are omitted from Origin but often present in Host.
-    let candidates = [
-        format!("http://{host}"),
-        format!("https://{host}"),
-        format!("http://{host}:80"),
-        format!("https://{host}:443"),
-    ];
-    candidates
-        .iter()
-        .any(|candidate| candidate.eq_ignore_ascii_case(&lower))
+    let http_candidate = normalize_origin(&format!("http://{host}"));
+    let https_candidate = normalize_origin(&format!("https://{host}"));
+    http_candidate.as_deref() == Some(normalized_origin.as_str())
+        || https_candidate.as_deref() == Some(normalized_origin.as_str())
 }
 
 fn header_ticket(headers: &HeaderMap) -> Option<String> {
@@ -270,10 +266,7 @@ fn percent_decode(value: &str) -> Option<String> {
 }
 
 fn subprotocol_ticket(headers: &HeaderMap) -> Option<String> {
-    let raw = headers
-        .get(header::SEC_WEBSOCKET_PROTOCOL)?
-        .to_str()
-        .ok()?;
+    let raw = headers.get(header::SEC_WEBSOCKET_PROTOCOL)?.to_str().ok()?;
     raw.split(',').find_map(|part| {
         let part = part.trim();
         let ticket = part.strip_prefix(TICKET_PREFIX)?;
@@ -381,9 +374,7 @@ pub async fn ws_terminal_handler(
         Err((status, message)) => return (status, message).into_response(),
     }
 
-    let mut upgrade = ws
-        .max_message_size(64 * 1024)
-        .max_frame_size(64 * 1024);
+    let mut upgrade = ws.max_message_size(64 * 1024).max_frame_size(64 * 1024);
     if offers_subprotocol(&headers) {
         upgrade = upgrade.protocols([SUBPROTOCOL]);
     }
@@ -396,11 +387,7 @@ pub async fn ws_terminal_handler(
     // the session.
     let Some(slot) = take_session_slot() else {
         tracing::warn!("refusing a shell session: the engine is at its session ceiling");
-        return (
-            StatusCode::TOO_MANY_REQUESTS,
-            "too many shell sessions",
-        )
-            .into_response();
+        return (StatusCode::TOO_MANY_REQUESTS, "too many shell sessions").into_response();
     };
 
     upgrade

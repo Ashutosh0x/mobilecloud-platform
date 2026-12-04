@@ -12,10 +12,10 @@ use base64::Engine;
 use ed25519_dalek::{Signer, SigningKey, Verifier, VerifyingKey};
 use sha2::{Digest, Sha256};
 use stellar_xdr::curr::{
-    Asset, DecoratedSignature, Hash, Limits, Memo, MuxedAccount, Operation, OperationBody, PaymentOp,
-    Preconditions, SequenceNumber, Signature, SignatureHint, Transaction, TransactionEnvelope,
-    TransactionExt, TransactionSignaturePayload, TransactionSignaturePayloadTaggedTransaction,
-    TransactionV1Envelope, Uint256, WriteXdr,
+    Asset, DecoratedSignature, Hash, Limits, Memo, MuxedAccount, Operation, OperationBody,
+    PaymentOp, Preconditions, SequenceNumber, Signature, SignatureHint, Transaction,
+    TransactionEnvelope, TransactionExt, TransactionSignaturePayload,
+    TransactionSignaturePayloadTaggedTransaction, TransactionV1Envelope, Uint256, WriteXdr,
 };
 
 pub const TESTNET_PASSPHRASE: &str = "Test SDF Network ; September 2015";
@@ -41,7 +41,10 @@ impl ExecutionNetwork {
 }
 
 /// Fail closed. Mainnet is not selectable. Testnet requires the authorize flag.
-pub fn network_from_env(network: Option<&str>, authorize: Option<&str>) -> Result<ExecutionNetwork, ExecError> {
+pub fn network_from_env(
+    network: Option<&str>,
+    authorize: Option<&str>,
+) -> Result<ExecutionNetwork, ExecError> {
     match network.map(str::trim).filter(|value| !value.is_empty()) {
         None | Some("paper") => Ok(ExecutionNetwork::Paper),
         Some("testnet") if authorize == Some("1") => Ok(ExecutionNetwork::Testnet),
@@ -104,7 +107,11 @@ impl Phase {
     pub fn is_unknown(self) -> bool {
         matches!(
             self,
-            Phase::Signed | Phase::Submitting | Phase::SubmissionUnknown | Phase::PendingConfirmation | Phase::Submitted
+            Phase::Signed
+                | Phase::Submitting
+                | Phase::SubmissionUnknown
+                | Phase::PendingConfirmation
+                | Phase::Submitted
         )
     }
 
@@ -112,13 +119,20 @@ impl Phase {
     pub fn may_be_on_chain(self) -> bool {
         matches!(
             self,
-            Phase::Submitting | Phase::SubmissionUnknown | Phase::Submitted | Phase::PendingConfirmation | Phase::Confirmed
+            Phase::Submitting
+                | Phase::SubmissionUnknown
+                | Phase::Submitted
+                | Phase::PendingConfirmation
+                | Phase::Confirmed
         )
     }
 
     /// Whether this phase is terminal: the engine will not act on it again.
     pub fn is_terminal(self) -> bool {
-        matches!(self, Phase::Confirmed | Phase::Unconfirmed | Phase::PaperRecorded | Phase::Failed)
+        matches!(
+            self,
+            Phase::Confirmed | Phase::Unconfirmed | Phase::PaperRecorded | Phase::Failed
+        )
     }
 }
 
@@ -127,13 +141,24 @@ pub struct ExecutionRecord {
     pub intent_id: String,
     pub phase: Phase,
     pub network: ExecutionNetwork,
+    /// Which kind of execution this is. The kind is part of the durable key,
+    /// so a trade can never be replayed as a payment.
+    pub kind: IntentKind,
     pub envelope_b64: Option<String>,
     pub hash: Option<String>,
     pub ledger: Option<u32>,
     pub fee_stroops: i64,
     pub destination: String,
+    /// The asset that is spent or received: `XLM` for a payment, the base
+    /// asset of the pair for a trade.
     pub asset: String,
     pub amount_stroops: i64,
+    /// The other side of a trade. Empty for a payment.
+    pub quote_asset: String,
+    /// The amount of the quote asset. Zero for a payment.
+    pub quote_stroops: i64,
+    /// `buy` or `sell`. Empty for a payment.
+    pub side: String,
     pub reason: String,
     /// How many times this intent was signed.
     pub attempts: u32,
@@ -155,7 +180,9 @@ pub enum ExecError {
     UnknownNetwork(String),
     #[error("destination is not a Stellar account address")]
     InvalidDestination,
-    #[error("only native XLM payments are accepted; credit assets and contract calls are rejected")]
+    #[error(
+        "only native XLM payments are accepted; credit assets and contract calls are rejected"
+    )]
     InvalidAsset,
     #[error("amount must be a positive number of stroops inside the operator limit")]
     InvalidAmount,
@@ -183,6 +210,120 @@ pub enum ExecError {
     UnknownIntent,
     #[error("testnet development signer is not configured")]
     SignerUnavailable,
+    #[error("{0}")]
+    Dex(String),
+}
+
+/// The largest slippage a trade or a payment may allow, in basis points.
+pub const MAX_SLIPPAGE_BPS: u32 = 15;
+
+/// Which kind of execution an intent belongs to.
+///
+/// The kind is part of the durable key, so an order can never be replayed as
+/// a payment and a payment can never be replayed as a trade. The two paths
+/// share the machinery that makes a submission safe; they never share state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IntentKind {
+    /// A native XLM payment.
+    Payment,
+    /// A trade against the order book.
+    Dex,
+}
+
+impl std::fmt::Display for IntentKind {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+impl IntentKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            IntentKind::Payment => "payment",
+            IntentKind::Dex => "dex",
+        }
+    }
+
+    pub fn from_str(value: &str) -> Self {
+        match value {
+            "dex" => IntentKind::Dex,
+            _ => IntentKind::Payment,
+        }
+    }
+}
+
+/// A price, as an exact ratio of quote stroops to base stroops.
+///
+/// Stellar's order book states a price as a rational number, and the whole
+/// point of a price limit is that it is exact. A float would quietly lose
+/// the last digits of a limit, which is the last digit that decides whether
+/// a trade fills.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Price {
+    pub n: i64,
+    pub d: i64,
+}
+
+impl Price {
+    /// A price from a rational, with the denominator made positive.
+    pub fn from_ratio(n: i64, d: i64) -> Result<Self, ExecError> {
+        if d == 0 {
+            return Err(ExecError::Dex(
+                "a price cannot have a zero denominator".into(),
+            ));
+        }
+        let (n, d) = if d < 0 { (-n, -d) } else { (n, d) };
+        Ok(Self { n, d })
+    }
+
+    /// The price of one unit of the base asset, in the quote asset.
+    pub fn from_decimal_7(value: i64) -> Result<Self, ExecError> {
+        Self::from_ratio(value, 10_000_000)
+    }
+
+    /// The price multiplied by an amount, rounded down.
+    pub fn mul_stroops(&self, amount: i64) -> i64 {
+        self.mul_stroops_floor_scaled(amount, 10_000)
+    }
+
+    /// The price multiplied by an amount, rounded up.
+    pub fn mul_stroops_ceil(&self, amount: i64) -> i64 {
+        self.mul_stroops_ceil_scaled(amount, 10_000)
+    }
+
+    /// `amount × price × scale / 10 000`, rounded down.
+    pub fn mul_stroops_floor_scaled(&self, amount: i64, scale: i64) -> i64 {
+        let product = i128::from(amount) * i128::from(self.n) * i128::from(scale);
+        let divisor = i128::from(self.d) * 10_000;
+        (product / divisor) as i64
+    }
+
+    /// `amount × price × scale / 10 000`, rounded up.
+    pub fn mul_stroops_ceil_scaled(&self, amount: i64, scale: i64) -> i64 {
+        let product = i128::from(amount) * i128::from(self.n) * i128::from(scale);
+        let divisor = i128::from(self.d) * 10_000;
+        let quotient = product / divisor;
+        let rounded = if product % divisor != 0 && product > 0 {
+            quotient + 1
+        } else {
+            quotient
+        };
+        rounded as i64
+    }
+}
+
+impl PartialOrd for Price {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Price {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        let left = i128::from(self.n) * i128::from(other.d);
+        let right = i128::from(other.n) * i128::from(self.d);
+        left.cmp(&right)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -202,7 +343,23 @@ pub struct PaymentIntent {
 #[derive(Debug, Clone)]
 pub struct AccountState {
     pub sequence: i64,
+    /// The native balance, in stroops.
     pub balance_stroops: i64,
+    /// Every balance the account holds, by asset label (`XLM`, `USDC:G…`).
+    ///
+    /// A trade spends a credit asset as well as paying a native fee, so the
+    /// native balance alone cannot say whether the account can afford it.
+    pub balances: Vec<(String, i64)>,
+}
+
+impl AccountState {
+    /// The balance of one asset, by label.
+    pub fn balance_of(&self, label: &str) -> Option<i64> {
+        self.balances
+            .iter()
+            .find(|(name, _)| name == label)
+            .map(|(_, stroops)| *stroops)
+    }
 }
 
 pub trait Chain {
@@ -224,7 +381,13 @@ pub struct Executor<C> {
 }
 
 impl<C: Chain> Executor<C> {
-    pub fn new(network: ExecutionNetwork, signer: SigningKey, chain: C, max_stroops: i64, max_fee: i64) -> Self {
+    pub fn new(
+        network: ExecutionNetwork,
+        signer: SigningKey,
+        chain: C,
+        max_stroops: i64,
+        max_fee: i64,
+    ) -> Self {
         let public_key = signer.verifying_key().to_bytes();
         Self {
             network,
@@ -250,6 +413,18 @@ impl<C: Chain> Executor<C> {
 
     pub fn account_address(&self) -> String {
         encode_account(&self.public_key)
+    }
+
+    /// Which kind of execution this executor performs.
+    ///
+    /// The kind comes from the store, so a store opened for the DEX table
+    /// always produces DEX records and a payment store always produces
+    /// payment records. The two can never be confused.
+    pub fn kind(&self) -> IntentKind {
+        self.store
+            .as_ref()
+            .map(|store| store.kind())
+            .unwrap_or(IntentKind::Payment)
     }
 
     /// Prepare and, when the network is live and every check passes, submit.
@@ -354,6 +529,7 @@ impl<C: Chain> Executor<C> {
             intent_id: intent.intent_id.clone(),
             phase: Phase::Created,
             network: self.network,
+            kind: self.kind(),
             envelope_b64: None,
             hash: None,
             ledger: None,
@@ -361,6 +537,9 @@ impl<C: Chain> Executor<C> {
             destination: intent.destination.clone(),
             asset: intent.asset.clone(),
             amount_stroops: intent.amount_stroops,
+            quote_asset: String::new(),
+            quote_stroops: 0,
+            side: String::new(),
             reason: "created".into(),
             attempts: 0,
             reconcile_attempts: 0,
@@ -411,7 +590,11 @@ impl<C: Chain> Executor<C> {
         let need = intent.amount_stroops.saturating_add(intent.fee_stroops);
         if account.balance_stroops < need {
             record.phase = Phase::Failed;
-            record.reason = ExecError::InsufficientBalance { balance: account.balance_stroops, need }.to_string();
+            record.reason = ExecError::InsufficientBalance {
+                balance: account.balance_stroops,
+                need,
+            }
+            .to_string();
             return record;
         }
         record.phase = Phase::Validated;
@@ -433,26 +616,11 @@ impl<C: Chain> Executor<C> {
                 return record;
             }
         };
-        // The transaction hash is calculated locally, from the envelope that
-        // was just signed, and written to the store **before** the envelope
-        // is sent. If the submission then times out, the hash is already
-        // durable and the transaction can be reconciled by reading it back —
-        // without signing or submitting anything a second time.
-        let hash = match transaction_hash(&envelope) {
-            Some(hash) => hash,
-            None => {
-                record.phase = Phase::Failed;
-                record.reason = "the signed envelope has no transaction hash".into();
-                return record;
-            }
-        };
-        record.phase = Phase::Signed;
-        record.envelope_b64 = Some(envelope);
-        record.hash = Some(hash);
+        // The signing attempt is counted before the envelope leaves, so the
+        // bound on signings survives a crash.
         record.attempts = 1;
-        record.reason = "signed; the transaction hash is recorded before submission".into();
-        self.persist(&record);
-        self.submit_signed(record)
+        let _ = submit_with_guard(&mut self.chain, self.store.as_ref(), &mut record, &envelope);
+        record
     }
 
     /// Submit an envelope whose hash is already stored.
@@ -461,93 +629,13 @@ impl<C: Chain> Executor<C> {
     /// again, and the hash that was persisted before the first attempt is
     /// never replaced by one the network returns.
     fn submit_signed(&mut self, mut record: ExecutionRecord) -> ExecutionRecord {
-        let envelope = match record.envelope_b64.clone() {
-            Some(envelope) => envelope,
-            None => {
-                record.phase = Phase::Failed;
-                record.reason = "there is no envelope to submit".into();
-                self.persist(&record);
-                return record;
-            }
+        let Some(envelope) = record.envelope_b64.clone() else {
+            record.phase = Phase::Failed;
+            record.reason = "there is no envelope to submit".into();
+            self.persist(&record);
+            return record;
         };
-        let local_hash = record.hash.clone().unwrap_or_default();
-
-        // A submission is about to be attempted. A crash from here on leaves
-        // the outcome unknown, so the row says so *before* the request goes
-        // out — not after it fails.
-        record.phase = Phase::Submitting;
-        record.reason = "a submission is in flight; the outcome is unknown until it is read back".into();
-        self.persist(&record);
-
-        let outcome = self.chain.submit(&envelope);
-        match outcome {
-            Ok(remote_hash) => {
-                if !remote_hash.eq_ignore_ascii_case(&local_hash) {
-                    // The network hashed something other than what was signed.
-                    // The local hash is the one that describes the envelope the
-                    // engine signed, so it is the one that stays.
-                    record.phase = Phase::Failed;
-                    record.reason = format!(
-                        "the network returned a different transaction hash than the one computed locally; \
-                         the local hash is kept and the intent is not retried"
-                    );
-                    self.persist(&record);
-                    return record;
-                }
-                record.phase = Phase::Submitted;
-                record.submitted_unix = if self.now_unix > 0 { Some(self.now_unix) } else { None };
-                record.reason = "submitted; confirmation is a separate chain result".into();
-                self.persist(&record);
-            }
-            Err(ExecError::SequenceConflict) => {
-                // A definite rejection: the network refused the transaction,
-                // so nothing reached a ledger and signing again is safe.
-                record.phase = Phase::NeedsResign;
-                record.reason = ExecError::SequenceConflict.to_string();
-                self.persist(&record);
-                return record;
-            }
-            Err(error) => {
-                let ambiguous = is_ambiguous(&error);
-                record.phase = if ambiguous { Phase::SubmissionUnknown } else { Phase::Failed };
-                record.reason = if ambiguous {
-                    format!(
-                        "{error}; the transaction may or may not have reached the network. \
-                         It will be read back by its hash and never submitted again."
-                    )
-                } else {
-                    error.to_string()
-                };
-                self.persist(&record);
-                return record;
-            }
-        }
-
-        // The transaction was accepted. Reading it back is a separate result,
-        // and it counts as a reconciliation read: the attempt is counted
-        // wherever it happens.
-        let hash = local_hash.clone();
-        record.reconcile_attempts += 1;
-        self.persist(&record);
-        match self.chain.confirm(&hash) {
-            Ok(Some(ledger)) => {
-                record.phase = Phase::Confirmed;
-                record.ledger = Some(ledger);
-                record.reason = format!("confirmed in ledger {ledger}");
-            }
-            Ok(None) => {
-                record.phase = Phase::PendingConfirmation;
-                record.reason = "submitted and not yet in a ledger".into();
-            }
-            Err(error) => {
-                let text = error.to_string();
-                if text.contains("not successful") {
-                    record.phase = Phase::Failed;
-                }
-                record.reason = text;
-            }
-        }
-        self.persist(&record);
+        let _ = submit_with_guard(&mut self.chain, self.store.as_ref(), &mut record, &envelope);
         record
     }
 
@@ -569,7 +657,11 @@ impl<C: Chain> Executor<C> {
         let need = intent.amount_stroops.saturating_add(intent.fee_stroops);
         if account.balance_stroops < need {
             record.phase = Phase::Failed;
-            record.reason = ExecError::InsufficientBalance { balance: account.balance_stroops, need }.to_string();
+            record.reason = ExecError::InsufficientBalance {
+                balance: account.balance_stroops,
+                need,
+            }
+            .to_string();
             self.persist(&record);
             return record;
         }
@@ -631,7 +723,9 @@ impl<C: Chain> Executor<C> {
             return Err(ExecError::SelfPayment);
         }
         if intent.slippage_bps.unwrap_or(0) > 15 {
-            return Err(ExecError::Slippage { observed_bps: intent.slippage_bps.unwrap_or(0) });
+            return Err(ExecError::Slippage {
+                observed_bps: intent.slippage_bps.unwrap_or(0),
+            });
         }
         Ok(())
     }
@@ -673,8 +767,188 @@ pub fn is_ambiguous(error: &ExecError) -> bool {
 ///
 /// Returns `None` when the envelope is not valid base64.
 pub fn transaction_hash(envelope_b64: &str) -> Option<String> {
-    let bytes = base64::engine::general_purpose::STANDARD.decode(envelope_b64).ok()?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(envelope_b64)
+        .ok()?;
     Some(hex::encode(Sha256::digest(&bytes)))
+}
+
+/// Writes a record to the store, if there is one.
+pub fn persist_record(
+    store: Option<&crate::stellar_store::StellarStore>,
+    record: &ExecutionRecord,
+) {
+    if let Some(store) = store {
+        let _ = store.save(record);
+    }
+}
+
+/// The submission rules every execution path shares.
+///
+/// This is the whole safety argument in one place, so a payment and a trade
+/// cannot disagree about it:
+///
+/// * the transaction hash is calculated locally and stored **before** the
+///   envelope is sent, so an ambiguous submission can be reconciled by
+///   reading it back;
+/// * the submission is marked in flight *before* it leaves, so a crash
+///   leaves a row that says the outcome is unknown rather than one that
+///   says it failed;
+/// * an ambiguous outcome is never signed or submitted again;
+/// * a definite rejection is marked `needs-resign`, which is the only state
+///   from which signing again is allowed;
+/// * a hash the network returns that is not the local one is refused.
+///
+/// The caller's `record.attempts` is left alone: the caller counts a
+/// *signing*, and this function counts a *submission*.
+pub fn submit_with_guard<C: Chain>(
+    chain: &mut C,
+    store: Option<&crate::stellar_store::StellarStore>,
+    record: &mut ExecutionRecord,
+    envelope_b64: &str,
+) -> Result<(), ExecError> {
+    let Some(local_hash) = transaction_hash(envelope_b64) else {
+        record.phase = Phase::Failed;
+        record.reason = "the signed envelope has no transaction hash".into();
+        persist_record(store, record);
+        return Err(ExecError::Transport(
+            "the signed envelope has no transaction hash".into(),
+        ));
+    };
+
+    record.phase = Phase::Signed;
+    record.envelope_b64 = Some(envelope_b64.to_string());
+    record.hash = Some(local_hash.clone());
+    record.reason = "signed; the transaction hash is recorded before submission".into();
+    persist_record(store, record);
+
+    // A submission is about to be attempted. A crash from here on leaves the
+    // outcome unknown, so the row says so *before* the request goes out.
+    record.phase = Phase::Submitting;
+    record.reason =
+        "a submission is in flight; the outcome is unknown until it is read back".into();
+    persist_record(store, record);
+
+    match chain.submit(envelope_b64) {
+        Ok(remote_hash) => {
+            if !remote_hash.eq_ignore_ascii_case(&local_hash) {
+                // The network hashed something other than what was signed.
+                // The local hash is the one that describes the envelope the
+                // engine signed, so it is the one that stays.
+                record.phase = Phase::Failed;
+                record.reason = "the network returned a different transaction hash than the one computed locally; \
+                 the local hash is kept and the intent is not retried"
+                    .into();
+                persist_record(store, record);
+                return Err(ExecError::Transport(
+                    "the network returned a different transaction hash".into(),
+                ));
+            }
+            record.phase = Phase::Submitted;
+            record.reason = "submitted; confirmation is a separate chain result".into();
+            persist_record(store, record);
+        }
+        Err(ExecError::SequenceConflict) => {
+            // A definite rejection: the network refused the transaction, so
+            // nothing reached a ledger and signing again is safe.
+            record.phase = Phase::NeedsResign;
+            record.reason = ExecError::SequenceConflict.to_string();
+            persist_record(store, record);
+            return Err(ExecError::SequenceConflict);
+        }
+        Err(error) => {
+            let ambiguous = is_ambiguous(&error);
+            record.phase = if ambiguous {
+                Phase::SubmissionUnknown
+            } else {
+                Phase::Failed
+            };
+            record.reason = if ambiguous {
+                format!(
+                    "{error}; the transaction may or may not have reached the network. \
+                     It will be read back by its hash and never submitted again."
+                )
+            } else {
+                error.to_string()
+            };
+            persist_record(store, record);
+            return Err(error);
+        }
+    }
+
+    // The transaction was accepted. Reading it back is a separate result,
+    // and it counts as a reconciliation read: the attempt is counted
+    // wherever it happens.
+    record.reconcile_attempts += 1;
+    persist_record(store, record);
+    match chain.confirm(&local_hash) {
+        Ok(Some(ledger)) => {
+            record.phase = Phase::Confirmed;
+            record.ledger = Some(ledger);
+            record.reason = format!("confirmed in ledger {ledger}");
+        }
+        Ok(None) => {
+            record.phase = Phase::PendingConfirmation;
+            record.reason = "submitted and not yet in a ledger".into();
+        }
+        Err(error) => {
+            let text = error.to_string();
+            if text.contains("not successful") {
+                record.phase = Phase::Failed;
+            }
+            record.reason = text;
+        }
+    }
+    persist_record(store, record);
+    Ok(())
+}
+
+/// Signs a set of operations into a transaction envelope.
+///
+/// The shared builder: a payment signs one payment operation, a trade signs
+/// one path-payment operation, and both are signed the same way — over the
+/// network id and the exact operations, with the Ed25519 signature hint.
+pub fn build_operation(
+    passphrase: &str,
+    signer: &SigningKey,
+    fee: i64,
+    sequence: i64,
+    operations: Vec<Operation>,
+) -> Result<String, ExecError> {
+    let source_key = signer.verifying_key().to_bytes();
+    let tx = Transaction {
+        source_account: MuxedAccount::Ed25519(Uint256(source_key)),
+        fee: u32::try_from(fee).map_err(|_| ExecError::InvalidFee)?,
+        seq_num: SequenceNumber(sequence),
+        cond: Preconditions::None,
+        memo: Memo::None,
+        operations: operations
+            .try_into()
+            .map_err(|_| ExecError::InvalidAmount)?,
+        ext: TransactionExt::V0,
+    };
+    let network_id = Sha256::digest(passphrase.as_bytes());
+    let payload = TransactionSignaturePayload {
+        network_id: Hash(network_id.into()),
+        tagged_transaction: TransactionSignaturePayloadTaggedTransaction::Tx(tx.clone()),
+    };
+    let payload_bytes = payload
+        .to_xdr(Limits::none())
+        .map_err(|error| ExecError::Transport(error.to_string()))?;
+    let digest = Sha256::digest(&payload_bytes);
+    let signature = signer.sign(&digest);
+    let decorated = DecoratedSignature {
+        hint: SignatureHint(source_key[28..].try_into().unwrap()),
+        signature: Signature(signature.to_bytes().to_vec().try_into().unwrap()),
+    };
+    let envelope = TransactionEnvelope::Tx(TransactionV1Envelope {
+        tx,
+        signatures: vec![decorated].try_into().unwrap(),
+    });
+    let bytes = envelope
+        .to_xdr(Limits::none())
+        .map_err(|error| ExecError::Transport(error.to_string()))?;
+    Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
 }
 
 pub fn build_payment(
@@ -686,44 +960,16 @@ pub fn build_payment(
     fee: i64,
     sequence: i64,
 ) -> Result<String, ExecError> {
-    let source_key = signer.verifying_key().to_bytes();
     let destination_key = decode_account(destination)?;
-    let tx = Transaction {
-        source_account: MuxedAccount::Ed25519(Uint256(source_key)),
-        fee: u32::try_from(fee).map_err(|_| ExecError::InvalidFee)?,
-        seq_num: SequenceNumber(sequence),
-        cond: Preconditions::None,
-        memo: Memo::None,
-        operations: vec![Operation {
-            source_account: None,
-            body: OperationBody::Payment(PaymentOp {
-                destination: MuxedAccount::Ed25519(Uint256(destination_key)),
-                asset: parse_asset(asset)?,
-                amount,
-            }),
-        }]
-        .try_into()
-        .map_err(|_| ExecError::InvalidAmount)?,
-        ext: TransactionExt::V0,
+    let operation = Operation {
+        source_account: None,
+        body: OperationBody::Payment(PaymentOp {
+            destination: MuxedAccount::Ed25519(Uint256(destination_key)),
+            asset: parse_asset(asset)?,
+            amount,
+        }),
     };
-    let network_id = Sha256::digest(passphrase.as_bytes());
-    let payload = TransactionSignaturePayload {
-        network_id: Hash(network_id.into()),
-        tagged_transaction: TransactionSignaturePayloadTaggedTransaction::Tx(tx.clone()),
-    };
-    let payload_bytes = payload.to_xdr(Limits::none()).map_err(|error| ExecError::Transport(error.to_string()))?;
-    let digest = Sha256::digest(&payload_bytes);
-    let signature = signer.sign(&digest);
-    let decorated = DecoratedSignature {
-        hint: SignatureHint(source_key[28..].try_into().unwrap()),
-        signature: Signature(signature.to_bytes().to_vec().try_into().unwrap()),
-    };
-    let envelope = TransactionEnvelope::Tx(TransactionV1Envelope {
-        tx,
-        signatures: vec![decorated].try_into().unwrap(),
-    });
-    let bytes = envelope.to_xdr(Limits::none()).map_err(|error| ExecError::Transport(error.to_string()))?;
-    Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
+    build_operation(passphrase, signer, fee, sequence, vec![operation])
 }
 
 fn parse_asset(asset: &str) -> Result<Asset, ExecError> {
@@ -733,7 +979,7 @@ fn parse_asset(asset: &str) -> Result<Asset, ExecError> {
     Err(ExecError::InvalidAsset)
 }
 
-fn decode_account(address: &str) -> Result<[u8; 32], ExecError> {
+pub fn decode_account(address: &str) -> Result<[u8; 32], ExecError> {
     if address.len() != 56 || !address.starts_with('G') {
         return Err(ExecError::InvalidDestination);
     }
@@ -746,7 +992,9 @@ fn decode_account(address: &str) -> Result<[u8; 32], ExecError> {
     if sum != expected.to_le_bytes() {
         return Err(ExecError::InvalidDestination);
     }
-    body[1..].try_into().map_err(|_| ExecError::InvalidDestination)
+    body[1..]
+        .try_into()
+        .map_err(|_| ExecError::InvalidDestination)
 }
 
 pub fn encode_account(public_key: &[u8; 32]) -> String {
@@ -765,7 +1013,11 @@ pub fn crc16(bytes: &[u8]) -> u16 {
     for byte in bytes {
         crc ^= u16::from(*byte) << 8;
         for _ in 0..8 {
-            crc = if crc & 0x8000 == 0 { crc << 1 } else { (crc << 1) ^ 0x1021 };
+            crc = if crc & 0x8000 == 0 {
+                crc << 1
+            } else {
+                (crc << 1) ^ 0x1021
+            };
         }
     }
     crc
@@ -813,8 +1065,12 @@ pub fn base32_decode(text: &str) -> Result<Vec<u8>, ()> {
 /// Verifies a signature over the same payload the builder signed. Tests use
 /// this so a signed envelope is not mistaken for a submitted transaction.
 pub fn signature_verifies(public_key: &[u8; 32], payload: &[u8], signature: &[u8; 64]) -> bool {
-    let Ok(key) = VerifyingKey::from_bytes(public_key) else { return false };
-    let Ok(signature) = ed25519_dalek::Signature::from_slice(signature) else { return false };
+    let Ok(key) = VerifyingKey::from_bytes(public_key) else {
+        return false;
+    };
+    let Ok(signature) = ed25519_dalek::Signature::from_slice(signature) else {
+        return false;
+    };
     key.verify(payload, &signature).is_ok()
 }
 
@@ -832,7 +1088,11 @@ mod tests {
 
     impl Chain for Scripted {
         fn load_account(&mut self, _: &str) -> Result<AccountState, ExecError> {
-            Ok(AccountState { sequence: self.sequence, balance_stroops: self.balance })
+            Ok(AccountState {
+                sequence: self.sequence,
+                balance_stroops: self.balance,
+                balances: Vec::new(),
+            })
         }
         fn submit(&mut self, envelope: &str) -> Result<String, ExecError> {
             self.submits += 1;
@@ -841,7 +1101,9 @@ mod tests {
                 Some(message) => Err(ExecError::Transport(message.into())),
                 // The network returns the hash of the envelope it received,
                 // which is the hash the engine computed locally.
-                None => transaction_hash(envelope).ok_or_else(|| ExecError::Transport("no hash".into())),
+                None => {
+                    transaction_hash(envelope).ok_or_else(|| ExecError::Transport("no hash".into()))
+                }
             }
         }
         fn confirm(&mut self, _: &str) -> Result<Option<u32>, ExecError> {
@@ -869,17 +1131,41 @@ mod tests {
 
     #[test]
     fn unset_and_paper_stay_paper_and_mainnet_without_the_flag_is_refused() {
-        assert_eq!(network_from_env(None, None).unwrap(), ExecutionNetwork::Paper);
-        assert_eq!(network_from_env(Some("paper"), None).unwrap(), ExecutionNetwork::Paper);
+        assert_eq!(
+            network_from_env(None, None).unwrap(),
+            ExecutionNetwork::Paper
+        );
+        assert_eq!(
+            network_from_env(Some("paper"), None).unwrap(),
+            ExecutionNetwork::Paper
+        );
         assert!(network_from_env(Some("testnet"), None).is_err());
-        assert_eq!(network_from_env(Some("testnet"), Some("1")).unwrap(), ExecutionNetwork::Testnet);
-        assert!(matches!(network_from_env(Some("mainnet"), Some("1")), Err(ExecError::MainnetDisabled)));
+        assert_eq!(
+            network_from_env(Some("testnet"), Some("1")).unwrap(),
+            ExecutionNetwork::Testnet
+        );
+        assert!(matches!(
+            network_from_env(Some("mainnet"), Some("1")),
+            Err(ExecError::MainnetDisabled)
+        ));
     }
 
     #[test]
     fn paper_records_the_intent_and_does_not_sign_or_submit() {
         let destination = encode_account(&[9u8; 32]);
-        let mut executor = Executor::new(ExecutionNetwork::Paper, key(), Scripted { balance: 0, sequence: 1, submits: 0, confirm_ledger: Some(1), submit_error: None }, 10_000_000, 10_000);
+        let mut executor = Executor::new(
+            ExecutionNetwork::Paper,
+            key(),
+            Scripted {
+                balance: 0,
+                sequence: 1,
+                submits: 0,
+                confirm_ledger: Some(1),
+                submit_error: None,
+            },
+            10_000_000,
+            10_000,
+        );
         let record = executor.execute(&intent(&destination));
         assert_eq!(record.phase, Phase::PaperRecorded);
         assert!(record.hash.is_none());
@@ -892,14 +1178,27 @@ mod tests {
         let mut executor = Executor::new(
             ExecutionNetwork::Testnet,
             key(),
-            Scripted { balance: 5_000_000, sequence: 10, submits: 0, confirm_ledger: Some(65), submit_error: None },
+            Scripted {
+                balance: 5_000_000,
+                sequence: 10,
+                submits: 0,
+                confirm_ledger: Some(65),
+                submit_error: None,
+            },
             10_000_000,
             10_000,
         );
         let record = executor.execute(&intent(&destination));
         assert_eq!(record.phase, Phase::Confirmed);
-        let hash = record.hash.clone().expect("the hash is stored before submission");
-        assert_eq!(hash.len(), 64, "a Stellar transaction hash is 64 hex characters");
+        let hash = record
+            .hash
+            .clone()
+            .expect("the hash is stored before submission");
+        assert_eq!(
+            hash.len(),
+            64,
+            "a Stellar transaction hash is 64 hex characters"
+        );
         assert_eq!(record.ledger, Some(65));
         assert_eq!(record.attempts, 1);
         let again = executor.execute(&intent(&destination));
@@ -913,7 +1212,13 @@ mod tests {
         let mut executor = Executor::new(
             ExecutionNetwork::Testnet,
             key(),
-            Scripted { balance: 50, sequence: 1, submits: 0, confirm_ledger: None, submit_error: None },
+            Scripted {
+                balance: 50,
+                sequence: 1,
+                submits: 0,
+                confirm_ledger: None,
+                submit_error: None,
+            },
             10_000_000,
             10_000,
         );
@@ -943,7 +1248,13 @@ mod tests {
         let mut executor = Executor::new(
             ExecutionNetwork::Testnet,
             key(),
-            Scripted { balance: 5_000_000, sequence: 4, submits: 0, confirm_ledger: None, submit_error: Some("connection refused") },
+            Scripted {
+                balance: 5_000_000,
+                sequence: 4,
+                submits: 0,
+                confirm_ledger: None,
+                submit_error: Some("connection refused"),
+            },
             10_000_000,
             10_000,
         );
@@ -951,7 +1262,10 @@ mod tests {
         // A connection that was refused never reached the network, so the
         // outcome is known: the payment did not happen.
         assert_eq!(record.phase, Phase::Failed);
-        assert!(record.hash.is_some(), "the hash is still known; only the submission failed");
+        assert!(
+            record.hash.is_some(),
+            "the hash is still known; only the submission failed"
+        );
     }
 
     #[test]
@@ -960,7 +1274,13 @@ mod tests {
         let mut executor = Executor::new(
             ExecutionNetwork::Testnet,
             key(),
-            Scripted { balance: 5_000_000, sequence: 4, submits: 0, confirm_ledger: None, submit_error: Some("timeout") },
+            Scripted {
+                balance: 5_000_000,
+                sequence: 4,
+                submits: 0,
+                confirm_ledger: None,
+                submit_error: Some("timeout"),
+            },
             10_000_000,
             10_000,
         );
@@ -968,12 +1288,18 @@ mod tests {
         assert_eq!(record.phase, Phase::SubmissionUnknown);
         // The hash was calculated locally and stored *before* the submission,
         // so the transaction can be read back without sending anything again.
-        let hash = record.hash.clone().expect("the hash is stored before submission");
+        let hash = record
+            .hash
+            .clone()
+            .expect("the hash is stored before submission");
         assert_eq!(hash.len(), 64);
         let again = executor.execute(&intent(&destination));
         assert_eq!(again.phase, Phase::SubmissionUnknown);
         assert_eq!(again.hash.as_deref(), Some(hash.as_str()));
-        assert_eq!(executor.chain.submits, 1, "a timeout must not become a second payment");
+        assert_eq!(
+            executor.chain.submits, 1,
+            "a timeout must not become a second payment"
+        );
     }
 
     #[test]
@@ -982,7 +1308,13 @@ mod tests {
         let mut executor = Executor::new(
             ExecutionNetwork::Testnet,
             key(),
-            Scripted { balance: 5_000_000, sequence: 4, submits: 0, confirm_ledger: Some(1), submit_error: Some("tx_bad_seq") },
+            Scripted {
+                balance: 5_000_000,
+                sequence: 4,
+                submits: 0,
+                confirm_ledger: Some(1),
+                submit_error: Some("tx_bad_seq"),
+            },
             10_000_000,
             10_000,
         );
@@ -996,7 +1328,10 @@ mod tests {
         assert_eq!(again.attempts, 2, "the signing bound is two");
         let third = executor.execute(&intent(&destination));
         assert_eq!(third.attempts, 2, "the bound is not exceeded");
-        assert_eq!(executor.chain.submits, 2, "one rejection, one re-sign, then nothing");
+        assert_eq!(
+            executor.chain.submits, 2,
+            "one rejection, one re-sign, then nothing"
+        );
     }
 
     #[test]
@@ -1005,7 +1340,13 @@ mod tests {
         let mut executor = Executor::new(
             ExecutionNetwork::Testnet,
             key(),
-            Scripted { balance: 5_000_000, sequence: 4, submits: 0, confirm_ledger: Some(1), submit_error: None },
+            Scripted {
+                balance: 5_000_000,
+                sequence: 4,
+                submits: 0,
+                confirm_ledger: Some(1),
+                submit_error: None,
+            },
             2_000_000,
             200,
         );
@@ -1033,7 +1374,13 @@ mod tests {
         let mut executor = Executor::new(
             ExecutionNetwork::Testnet,
             key(),
-            Scripted { balance: 5_000_000, sequence: 4, submits: 0, confirm_ledger: None, submit_error: None },
+            Scripted {
+                balance: 5_000_000,
+                sequence: 4,
+                submits: 0,
+                confirm_ledger: None,
+                submit_error: None,
+            },
             10_000_000,
             10_000,
         );
@@ -1052,7 +1399,13 @@ mod tests {
         let mut executor = Executor::new(
             ExecutionNetwork::Mainnet,
             key(),
-            Scripted { balance: 5_000_000, sequence: 1, submits: 0, confirm_ledger: Some(1), submit_error: None },
+            Scripted {
+                balance: 5_000_000,
+                sequence: 1,
+                submits: 0,
+                confirm_ledger: Some(1),
+                submit_error: None,
+            },
             10_000_000,
             10_000,
         );
@@ -1066,7 +1419,16 @@ mod tests {
     fn a_signed_testnet_envelope_verifies_and_is_not_a_ledger_confirmation() {
         let destination = encode_account(&[9u8; 32]);
         let signer = key();
-        let envelope = build_payment(TESTNET_PASSPHRASE, &signer, &destination, "native", 100, 100, 2).unwrap();
+        let envelope = build_payment(
+            TESTNET_PASSPHRASE,
+            &signer,
+            &destination,
+            "native",
+            100,
+            100,
+            2,
+        )
+        .unwrap();
         assert!(!envelope.is_empty());
         let payload = TransactionSignaturePayload {
             network_id: Hash(Sha256::digest(TESTNET_PASSPHRASE.as_bytes()).into()),
@@ -1079,7 +1441,9 @@ mod tests {
                 operations: vec![Operation {
                     source_account: None,
                     body: OperationBody::Payment(PaymentOp {
-                        destination: MuxedAccount::Ed25519(Uint256(decode_account(&destination).unwrap())),
+                        destination: MuxedAccount::Ed25519(Uint256(
+                            decode_account(&destination).unwrap(),
+                        )),
                         asset: Asset::Native,
                         amount: 100,
                     }),
@@ -1091,6 +1455,10 @@ mod tests {
         };
         let digest = Sha256::digest(payload.to_xdr(Limits::none()).unwrap());
         let signature = signer.sign(&digest);
-        assert!(signature_verifies(&signer.verifying_key().to_bytes(), &digest, &signature.to_bytes()));
+        assert!(signature_verifies(
+            &signer.verifying_key().to_bytes(),
+            &digest,
+            &signature.to_bytes()
+        ));
     }
 }

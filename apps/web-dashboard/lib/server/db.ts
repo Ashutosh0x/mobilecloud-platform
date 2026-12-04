@@ -3,6 +3,7 @@ import { existsSync, mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { assertRuntimeConfig, WEAK_PASSWORDS } from "./config.ts";
+import { runMigrations } from "./migrations.ts";
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS users (
@@ -684,6 +685,10 @@ export function openDb(file?: string): DatabaseSync {
     ensureConfiguredClients(db);
     if (!file) ensureOperator(db);
     db.exec("COMMIT");
+    // File-based migrations (db/migrations) run after the inline schema so new
+    // tables/indexes are additive and tracked with checksums. This is the
+    // authoritative forward path for every environment.
+    runMigrations(db);
     if (!file) singleton = db;
     return db;
   } catch (error) {

@@ -208,9 +208,14 @@ fun StoragePage(store: ConsoleStore) {
             CEmpty("No objects stored.")
         } else {
             rows.forEach { o ->
-                Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
-                    Text("${o.bucket}/${o.key}", color = Aurora.TextHi, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                    Text("${Fmt.bytes(o.bytes)} on disk", color = Aurora.TextMid, fontSize = 11.sp)
+                Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("${o.bucket}/${o.key}", color = Aurora.TextHi, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        Text("${Fmt.bytes(o.bytes)} on disk", color = Aurora.TextMid, fontSize = 11.sp)
+                    }
+                    CButton("Delete", onClick = {
+                        store.action(scope, "Object deleted") { store.call("storage/${o.id}", null, "DELETE") }
+                    }, kind = BtnKind.DANGER, compact = true, enabled = !store.busy)
                 }
             }
         }
@@ -225,17 +230,53 @@ fun DatabasesPage(store: ConsoleStore) {
     val scope = rememberCoroutineScope()
     val q = store.query.trim().lowercase()
     var name by remember { mutableStateOf("") }
+    var selectedDbId by remember { mutableStateOf(snap.databases.firstOrNull()?.id ?: "") }
+    var sqlQuery by remember { mutableStateOf("SELECT name, type FROM sqlite_master ORDER BY name;") }
+    var queryOutput by remember { mutableStateOf<String?>(null) }
     val rows = snap.databases.filter { q.isEmpty() || it.name.lowercase().contains(q) }
 
-    PageHead("Databases", "Each database is an empty SQLite file on this server. Size is read from the filesystem.")
+    PageHead("Databases", "Each database is a SQLite database managed on this server.")
     Spacer(Modifier.height(12.dp))
-    CPanel(title = "Create a database file") {
+    CPanel(title = "Create a database") {
         CField("Database name", name, { name = it }, placeholder = "ledger")
         Spacer(Modifier.height(10.dp))
-        CButton("Create file", onClick = {
-            store.action(scope, "Database file created") { store.call("databases", jobj("name" to name)) }
+        CButton("Create database", onClick = {
+            store.action(scope, "Database created") { store.call("databases", jobj("name" to name)) }
             name = ""
         }, enabled = name.isNotBlank())
+    }
+
+    if (snap.databases.isNotEmpty()) {
+        val activeId = snap.databases.firstOrNull { it.id == selectedDbId }?.id ?: snap.databases.first().id
+        Spacer(Modifier.height(12.dp))
+        CPanel(title = "Run SQLite query") {
+            CSelect(
+                snap.databases.map { it.id },
+                activeId,
+                { selectedDbId = it },
+                modifier = Modifier.fillMaxWidth(),
+                label = { id -> snap.databases.first { it.id == id }.name },
+            )
+            Spacer(Modifier.height(8.dp))
+            CField("SQL statement", sqlQuery, { sqlQuery = it }, mono = true)
+            Spacer(Modifier.height(10.dp))
+            CButton("Run query", onClick = {
+                scope.launch {
+                    try {
+                        val res = store.client.request("databases/$activeId/query", "POST", jobj("sql" to sqlQuery).toString())
+                        queryOutput = res.optJSONArray("rows")?.toString(2) ?: res.toString(2)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        store.notify(e.message ?: "Query failed")
+                    }
+                }
+            }, enabled = sqlQuery.isNotBlank() && !store.busy)
+            queryOutput?.let {
+                Spacer(Modifier.height(8.dp))
+                Text(it.take(1200), color = Aurora.TextMid, fontSize = 11.sp, fontFamily = AppFonts.Mono)
+            }
+        }
     }
 
     Spacer(Modifier.height(14.dp))
@@ -244,9 +285,14 @@ fun DatabasesPage(store: ConsoleStore) {
             CEmpty("No database files yet.")
         } else {
             rows.forEach { d ->
-                Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
-                    Text(d.name, color = Aurora.TextHi, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                    Text("${d.engine} · ${d.bytes?.let { Fmt.bytes(it) } ?: "file missing"}", color = Aurora.TextMid, fontSize = 11.sp)
+                Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(d.name, color = Aurora.TextHi, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        Text("${d.engine} · ${d.bytes?.let { Fmt.bytes(it) } ?: "file missing"}", color = Aurora.TextMid, fontSize = 11.sp)
+                    }
+                    CButton("Delete", onClick = {
+                        store.action(scope, "Database deleted") { store.call("databases/${d.id}", null, "DELETE") }
+                    }, kind = BtnKind.DANGER, compact = true, enabled = !store.busy)
                 }
             }
         }

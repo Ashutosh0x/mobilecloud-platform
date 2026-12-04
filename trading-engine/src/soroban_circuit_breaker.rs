@@ -33,8 +33,8 @@ pub struct ReserveVerificationEvent {
 pub struct U256Serde(#[serde(with = "u256_string")] pub U256);
 
 mod u256_string {
-    use serde::{Deserialize, Deserializer, Serializer};
     use por_kernel::U256;
+    use serde::{Deserialize, Deserializer, Serializer};
 
     pub fn serialize<S: Serializer>(value: &U256, serializer: S) -> Result<S::Ok, S::Error> {
         // Decimal string when representable in 128 bits (real-world base
@@ -78,15 +78,59 @@ pub trait SorobanDispatcher: Send + Sync {
     fn emit_margin_warning(&self, asset: &str, ratio_bps: u32);
 }
 
-/// Logging dispatcher — the default no-op until the live keypair is bound.
+/// Logging dispatcher — fallback only when no live Soroban webhook/RPC is bound.
 pub struct LoggingDispatcher;
 
 impl SorobanDispatcher for LoggingDispatcher {
     fn broadcast_emergency_halt(&self, asset: &str) {
-        tracing::error!("[SOROBAN DISPATCH] not submitted: pause_trading(asset={asset}) was logged only");
+        tracing::error!(
+            "[SOROBAN DISPATCH] not submitted: pause_trading(asset={asset}) was logged only"
+        );
     }
     fn emit_margin_warning(&self, asset: &str, ratio_bps: u32) {
         tracing::warn!("[SOROBAN WARNING] {asset} margin warning at {ratio_bps} bps");
+    }
+}
+
+/// HTTPS dispatcher forwarding circuit-breaker freeze/warning requests to a
+/// configured governance relay endpoint (`MOBILECLOUD_SOROBAN_ALERT_URL`).
+pub struct WebhookSorobanDispatcher {
+    pub endpoint_url: String,
+    pub bearer_token: Option<String>,
+    pub contract_address: String,
+}
+
+impl WebhookSorobanDispatcher {
+    fn post_event(&self, kind: &str, asset: &str, ratio_bps: Option<u32>) {
+        if !self.endpoint_url.starts_with("https://") {
+            tracing::error!("refusing non-HTTPS Soroban dispatch endpoint {}", self.endpoint_url);
+            return;
+        }
+        let body = serde_json::json!({
+            "kind": kind,
+            "contract_address": self.contract_address,
+            "asset": asset,
+            "coverage_ratio_bps": ratio_bps,
+        });
+        let mut req = ureq::post(&self.endpoint_url).timeout(std::time::Duration::from_secs(5));
+        if let Some(token) = &self.bearer_token {
+            if !token.is_empty() {
+                req = req.set("Authorization", &format!("Bearer {token}"));
+            }
+        }
+        if let Err(err) = req.send_json(body) {
+            tracing::error!(%err, endpoint = %self.endpoint_url, "failed to dispatch Soroban circuit-breaker event");
+        }
+    }
+}
+
+impl SorobanDispatcher for WebhookSorobanDispatcher {
+    fn broadcast_emergency_halt(&self, asset: &str) {
+        self.post_event("execute_emergency_freeze", asset, None);
+    }
+
+    fn emit_margin_warning(&self, asset: &str, ratio_bps: u32) {
+        self.post_event("margin_warning", asset, Some(ratio_bps));
     }
 }
 
@@ -101,7 +145,16 @@ pub struct SorobanCircuitBreaker {
 
 impl SorobanCircuitBreaker {
     pub fn new(contract_address: &str) -> Self {
-        Self::with_dispatcher(contract_address, std::sync::Arc::new(LoggingDispatcher))
+        let dispatcher: std::sync::Arc<dyn SorobanDispatcher> =
+            match std::env::var("MOBILECLOUD_SOROBAN_ALERT_URL").ok().filter(|s| !s.trim().is_empty()) {
+                Some(url) => std::sync::Arc::new(WebhookSorobanDispatcher {
+                    endpoint_url: url.trim().to_string(),
+                    bearer_token: std::env::var("MOBILECLOUD_SOROBAN_ALERT_TOKEN").ok(),
+                    contract_address: contract_address.to_string(),
+                }),
+                None => std::sync::Arc::new(LoggingDispatcher),
+            };
+        Self::with_dispatcher(contract_address, dispatcher)
     }
 
     pub fn with_dispatcher(

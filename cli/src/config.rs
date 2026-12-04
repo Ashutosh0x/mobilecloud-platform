@@ -83,7 +83,11 @@ fn default_profile_name() -> String {
 
 impl Default for Credentials {
     fn default() -> Self {
-        Self { version: 1, profiles: BTreeMap::new(), current_profile: default_profile_name() }
+        Self {
+            version: 1,
+            profiles: BTreeMap::new(),
+            current_profile: default_profile_name(),
+        }
     }
 }
 
@@ -94,8 +98,12 @@ impl Credentials {
         let path = credentials_path();
         let text = match fs::read_to_string(&path) {
             Ok(text) => text,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
-            Err(error) => return Err(error).with_context(|| format!("could not read {}", path.display())),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Self::default())
+            }
+            Err(error) => {
+                return Err(error).with_context(|| format!("could not read {}", path.display()))
+            }
         };
         #[cfg(unix)]
         ensure_private(&path)?;
@@ -108,7 +116,9 @@ impl Credentials {
     /// but never a half-written credentials file.
     pub fn save(&self) -> Result<()> {
         let path = credentials_path();
-        let directory = path.parent().context("the credentials path has no parent directory")?;
+        let directory = path
+            .parent()
+            .context("the credentials path has no parent directory")?;
         fs::create_dir_all(directory)
             .with_context(|| format!("could not create {}", directory.display()))?;
         #[cfg(unix)]
@@ -184,7 +194,8 @@ impl Credentials {
         if self.profiles.contains_key(requested) {
             return requested.to_string();
         }
-        if requested == default_profile_name() && self.profiles.contains_key(&self.current_profile) {
+        if requested == default_profile_name() && self.profiles.contains_key(&self.current_profile)
+        {
             return self.current_profile.clone();
         }
         requested.to_string()
@@ -279,7 +290,10 @@ mod tests {
         let loaded = Credentials::load().expect("load");
         assert_eq!(loaded.profiles.len(), 1);
         assert_eq!(loaded.current_profile, "default");
-        assert_eq!(loaded.require("default").unwrap().email, "alice@example.test");
+        assert_eq!(
+            loaded.require("default").unwrap().email,
+            "alice@example.test"
+        );
         assert!(loaded.require("missing").is_err());
         assert!(loaded.profiles["default"].masked_token().ends_with('…'));
 

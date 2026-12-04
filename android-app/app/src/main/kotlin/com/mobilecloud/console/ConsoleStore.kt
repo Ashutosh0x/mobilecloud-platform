@@ -43,7 +43,7 @@ class ConsoleStore(
     private val context: Context? = null,
 ) {
     private val savedOrigin = prefs?.getString(KEY_URL, "")?.let(ConsoleOrigin::parse)
-    private var session = savedOrigin?.let(::CloudClient)
+    private var session = savedOrigin?.let { CloudClient(it, context) }
     private var authAttempt: CloudClient? = null
     val client: CloudClient get() = session ?: throw CloudException(NO_PLANE)
     private val realtime = RealtimeClient(scope)
@@ -139,7 +139,10 @@ class ConsoleStore(
             notify(NO_PLANE)
             return
         }
-        if (origin.url != baseUrl) replaceSession(CloudClient(origin))
+        if (origin.url != baseUrl) {
+            session?.clearPersistedSession()
+            replaceSession(CloudClient(origin, context))
+        }
     }
 
     /** Legacy diagnostics action: check only the chosen origin, never auto-select another host. */
@@ -269,7 +272,8 @@ class ConsoleStore(
     }
 
     private fun loseSession(selected: CloudClient) {
-        replaceSession(CloudClient(selected.origin))
+        selected.clearPersistedSession()
+        replaceSession(CloudClient(selected.origin, context))
         error = "This console session ended. Sign in again."
     }
 
@@ -368,13 +372,88 @@ class ConsoleStore(
         }
     }
 
+    internal suspend fun loginWithPasskey(
+        activity: androidx.fragment.app.FragmentActivity,
+        origin: ConsoleOrigin,
+        email: String? = null,
+    ) {
+        authenticate(origin) { candidate ->
+            if (!ConsoleDiscovery.isConsole(candidate.health())) {
+                throw CloudException("The address did not identify as a supported MobileCloud API.")
+            }
+            when (val res = com.mobilecloud.auth.PasskeyManager.login(activity, candidate, email)) {
+                is com.mobilecloud.auth.PasskeyManager.Result.Success -> Unit to res.userId
+                is com.mobilecloud.auth.PasskeyManager.Result.Cancelled -> throw CloudException("Passkey sign-in was cancelled.")
+                is com.mobilecloud.auth.PasskeyManager.Result.NoCredential -> throw CloudException("No passkey was found for this console on this device.")
+                is com.mobilecloud.auth.PasskeyManager.Result.Error -> throw CloudException(res.message)
+            }
+        }
+    }
+
+    private suspend fun publicAuthPost(origin: ConsoleOrigin, path: String, body: JSONObject): JSONObject {
+        val candidate = CloudClient(origin, null)
+        return try {
+            if (!ConsoleDiscovery.isConsole(candidate.health())) {
+                throw CloudException("The address did not identify as a supported MobileCloud API.")
+            }
+            candidate.request(path, "POST", body.toString())
+        } finally {
+            candidate.close()
+        }
+    }
+
+    internal suspend fun registerAccount(
+        origin: ConsoleOrigin,
+        name: String,
+        email: String,
+        password: String,
+        confirm: String,
+    ): JSONObject = publicAuthPost(
+        origin,
+        "auth/register",
+        JSONObject()
+            .put("name", name.trim())
+            .put("email", email.trim())
+            .put("password", password)
+            .put("confirm", confirm),
+    )
+
+    internal suspend fun verifyEmail(origin: ConsoleOrigin, email: String, code: String): JSONObject =
+        publicAuthPost(
+            origin,
+            "auth/verify-email",
+            JSONObject().put("email", email.trim()).put("code", code.trim()),
+        )
+
+    internal suspend fun resendVerification(origin: ConsoleOrigin, email: String): JSONObject =
+        publicAuthPost(origin, "auth/resend-verification", JSONObject().put("email", email.trim()))
+
+    internal suspend fun forgotPassword(origin: ConsoleOrigin, email: String): JSONObject =
+        publicAuthPost(origin, "auth/forgot-password", JSONObject().put("email", email.trim()))
+
+    internal suspend fun resetPassword(
+        origin: ConsoleOrigin,
+        email: String,
+        code: String,
+        password: String,
+        confirm: String,
+    ): JSONObject = publicAuthPost(
+        origin,
+        "auth/reset-password",
+        JSONObject()
+            .put("email", email.trim())
+            .put("code", code.trim())
+            .put("password", password)
+            .put("confirm", confirm),
+    )
+
     /** Stage password sign-in or QR claim in isolation; switch/persist only after verified REST refresh. */
     internal suspend fun <T> authenticate(
         origin: ConsoleOrigin,
         handshake: suspend (CloudClient) -> Pair<T, String>,
     ): T {
         if (authAttempt != null) throw CloudException("Another sign-in is already in progress.")
-        val candidate = CloudClient(origin)
+        val candidate = CloudClient(origin, context)
         authAttempt = candidate
         var installed = false
         try {
@@ -399,7 +478,7 @@ class ConsoleStore(
     fun logout() {
         val selected = session ?: return
         val logoutClient = selected.takeForLogout()
-        val signedOut = CloudClient(selected.origin)
+        val signedOut = CloudClient(selected.origin, context)
         replaceSession(signedOut)
         // Owned by the store, not the UI page being removed on logout.
         scope.launch {

@@ -196,7 +196,7 @@ crate or console.
 | `control-plane` | `go vet ./...` · `go test ./...` | vet clean · **21 pass / 0 fail** |
 | `cloudflare` | `tsc --noEmit` · `npm test` | clean · **18 pass** |
 | `windows-node` | agent `tsc --noEmit` · PowerShell parse | clean · 6 scripts OK |
-| `android-app` | `assembleDebug` · `testDebugUnitTest` | **BUILD SUCCESSFUL** · **14 tests / 0 fail** |
+| `android-app` | `assembleDebug` · `assembleRelease` · `testDebugUnitTest` | **BUILD SUCCESSFUL** (R8 + `lintVitalRelease` clean) · **67 tests / 0 fail** |
 | `web-app` | `tsc --noEmit` · `npm test` · `npm run build` | clean · **13 pass** · build OK |
 
 See [`furlpay-mobilecloud/README.md`](furlpay-mobilecloud/README.md) for setup,

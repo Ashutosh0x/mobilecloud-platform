@@ -17,7 +17,7 @@
 use std::path::{Path, PathBuf};
 
 use axum::http::{header, HeaderValue, StatusCode};
-use axum::response::{IntoResponse, Response};
+use axum::response::Response;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ImageError {
@@ -42,8 +42,6 @@ pub struct ImagesManifest {
     pub domains: Vec<String>,
     #[serde(default)]
     pub formats: Vec<String>,
-    #[serde(default, rename = "minimumCacheTTL")]
-    pub minimum_cache_ttl: Option<u64>,
 }
 
 impl ImagesManifest {
@@ -57,20 +55,36 @@ impl ImagesManifest {
         if !url.starts_with("http://") && !url.starts_with("https://") {
             return true;
         }
-        let host = url
-            .split("://")
-            .nth(1)
-            .and_then(|rest| rest.split('/').next())
-            .unwrap_or_default();
-        // The allowlist is exactly the domains the deployment declared.
-        //
-        // Loopback hosts used to be inserted into every manifest, which made a
-        // loopback source pass the policy whatever the deployment had
-        // declared — and it would become an SSRF pivot into the engine's own
-        // listeners the moment the remote-fetch branch is implemented.
+        let Some(rest) = url.split("://").nth(1) else {
+            return false;
+        };
+        let authority_raw = rest.split(['/', '?', '#']).next().unwrap_or_default();
+        if authority_raw.is_empty() || authority_raw.contains('@') {
+            return false;
+        }
+        let Ok(authority) = authority_raw.parse::<axum::http::uri::Authority>() else {
+            return false;
+        };
+        let host = authority.host().trim_matches(['[', ']']);
+        if host.eq_ignore_ascii_case("localhost") || host.ends_with(".localhost") {
+            return false;
+        }
+        if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+            let blocked = match ip {
+                std::net::IpAddr::V4(v4) => {
+                    v4.is_loopback() || v4.is_private() || v4.is_link_local() || v4.is_unspecified()
+                }
+                std::net::IpAddr::V6(v6) => {
+                    v6.is_loopback() || v6.is_unspecified() || v6.is_unique_local() || v6.is_unicast_link_local()
+                }
+            };
+            if blocked {
+                return false;
+            }
+        }
         self.domains
             .iter()
-            .any(|domain| domain.eq_ignore_ascii_case(host))
+            .any(|domain| domain.eq_ignore_ascii_case(authority.host()))
     }
 
     pub fn allows_width(&self, width: u32) -> bool {
@@ -139,8 +153,15 @@ pub async fn handle_image_request(
 ) -> Result<Response, ImageError> {
     let params = parse_query(query);
     let url = params.get("url").ok_or(ImageError::BadRequest)?;
-    let width: u32 = params.get("w").and_then(|w| w.parse().ok()).ok_or(ImageError::BadRequest)?;
-    let quality: u32 = params.get("q").and_then(|q| q.parse().ok()).unwrap_or(75).clamp(10, 100);
+    let width: u32 = params
+        .get("w")
+        .and_then(|w| w.parse().ok())
+        .ok_or(ImageError::BadRequest)?;
+    let quality: u32 = params
+        .get("q")
+        .and_then(|q| q.parse().ok())
+        .unwrap_or(75)
+        .clamp(10, 100);
 
     let manifest = ImagesManifest::load(&output_dir).unwrap_or_default();
     if !manifest.allows_source(url) {
@@ -182,7 +203,10 @@ pub async fn handle_image_request(
     let bytes = std::fs::read(&cached)?;
     let mut response = Response::builder()
         .status(StatusCode::OK)
-        .header(header::CONTENT_TYPE, HeaderValue::from_str(mime_for_format(format)).unwrap())
+        .header(
+            header::CONTENT_TYPE,
+            HeaderValue::from_str(mime_for_format(format)).unwrap(),
+        )
         .header(header::CACHE_CONTROL, "public, max-age=31536000, immutable");
     if let Ok(etag) = HeaderValue::from_str(&format!("\"{key}\"")) {
         response = response.header(header::ETAG, etag);
@@ -229,8 +253,13 @@ fn static_file_inside(output_dir: &Path, url: &str) -> Option<std::path::PathBuf
     }
     let static_root = output_dir.join("static");
     let candidate = static_root.join(clean);
-    match (std::fs::canonicalize(&candidate), std::fs::canonicalize(&static_root)) {
-        (Ok(resolved), Ok(root)) if resolved.starts_with(&root) && resolved.is_file() => Some(resolved),
+    match (
+        std::fs::canonicalize(&candidate),
+        std::fs::canonicalize(&static_root),
+    ) {
+        (Ok(resolved), Ok(root)) if resolved.starts_with(&root) && resolved.is_file() => {
+            Some(resolved)
+        }
         _ => None,
     }
 }
@@ -253,7 +282,7 @@ fn transform_with_libvips(
     url: &str,
     width: u32,
     quality: u32,
-    format: &str,
+    _format: &str,
     destination: &Path,
 ) -> Result<(), ImageError> {
     // Resolve the source: deployment-relative path or remote URL.
@@ -308,7 +337,6 @@ mod tests {
             sizes: vec![640, 1080, 1920],
             domains: vec!["cdn.example.com".into()],
             formats: vec!["avif".into(), "webp".into()],
-            minimum_cache_ttl: Some(86400),
         };
         assert!(manifest.allows_source("/local/asset.png"));
         assert!(manifest.allows_source("https://cdn.example.com/img.png"));

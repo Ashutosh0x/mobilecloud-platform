@@ -261,8 +261,14 @@ impl AcmeDirectory {
             new_nonce: required("newNonce")?,
             new_account: required("newAccount")?,
             new_order: required("newOrder")?,
-            revoke_cert: value.get("revokeCert").and_then(Value::as_str).map(str::to_string),
-            key_change: value.get("keyChange").and_then(Value::as_str).map(str::to_string),
+            revoke_cert: value
+                .get("revokeCert")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            key_change: value
+                .get("keyChange")
+                .and_then(Value::as_str)
+                .map(str::to_string),
             meta,
         })
     }
@@ -270,12 +276,24 @@ impl AcmeDirectory {
 
 fn parse_meta(meta: &Map<String, Value>) -> AcmeDirectoryMeta {
     AcmeDirectoryMeta {
-        terms_of_service: meta.get("termsOfService").and_then(Value::as_str).map(str::to_string),
-        website: meta.get("website").and_then(Value::as_str).map(str::to_string),
+        terms_of_service: meta
+            .get("termsOfService")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        website: meta
+            .get("website")
+            .and_then(Value::as_str)
+            .map(str::to_string),
         caa_identities: meta
             .get("caaIdentities")
             .and_then(Value::as_array)
-            .map(|values| values.iter().filter_map(Value::as_str).map(str::to_string).collect())
+            .map(|values| {
+                values
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
             .unwrap_or_default(),
         external_account_required: meta
             .get("externalAccountRequired")
@@ -331,7 +349,10 @@ pub struct FinalizeRequest {
 
 impl FinalizeRequest {
     pub fn new(identifiers: &[String], key_type: KeyType) -> Self {
-        Self { identifiers: identifiers.to_vec(), key_type }
+        Self {
+            identifiers: identifiers.to_vec(),
+            key_type,
+        }
     }
 }
 
@@ -377,11 +398,7 @@ pub trait AcmeClient: Send + Sync {
     async fn new_order(&self, identifiers: &[String]) -> Result<AcmeOrder, CertError>;
 
     /// The token for one identifier's challenge (§7.1.4/§8).
-    async fn challenge(
-        &self,
-        order: &AcmeOrder,
-        identifier: &str,
-    ) -> Result<String, CertError>;
+    async fn challenge(&self, order: &AcmeOrder, identifier: &str) -> Result<String, CertError>;
 
     /// Tell the CA to validate the challenge, passing the key authorization
     /// the engine computed so the CA can verify it independently (§7.5.1).
@@ -429,7 +446,10 @@ mod tests {
         let canonical = jwk.canonical_json().expect("canonical");
         assert!(canonical.starts_with("{\"crv\":\"P-256\",\"kty\":\"EC\",\"x\":"));
         assert!(canonical.ends_with('}'));
-        assert!(!canonical.contains(' '), "canonical form must have no whitespace");
+        assert!(
+            !canonical.contains(' '),
+            "canonical form must have no whitespace"
+        );
     }
 
     #[test]
@@ -438,14 +458,24 @@ mod tests {
         let token = "evaGxfADs6pSRb2LAv9IZf17Dt3juxGJ-PCt92wr-oA";
 
         let thumbprint = key.thumbprint().expect("thumbprint");
-        assert_eq!(key.key_authorization(token).unwrap(), format!("{token}.{thumbprint}"));
+        assert_eq!(
+            key.key_authorization(token).unwrap(),
+            format!("{token}.{thumbprint}")
+        );
 
         // The DNS-01 value must be the hash of the key authorization, never of
         // the bare token: that distinction is the whole point of the record.
         let dns01 = key.dns01_txt_value(token).expect("dns01");
-        assert_eq!(dns01, sha256_b64url(key.key_authorization(token).unwrap().as_bytes()));
+        assert_eq!(
+            dns01,
+            sha256_b64url(key.key_authorization(token).unwrap().as_bytes())
+        );
         assert_ne!(dns01, sha256_b64url(token.as_bytes()));
-        assert_eq!(dns01.len(), 43, "43 chars is a padded-free base64url of 32 bytes");
+        assert_eq!(
+            dns01.len(),
+            43,
+            "43 chars is a padded-free base64url of 32 bytes"
+        );
         assert!(!dns01.contains('='));
     }
 
@@ -457,8 +487,14 @@ mod tests {
 
     #[test]
     fn record_name_and_http_path_are_well_formed() {
-        assert_eq!(dns01_record_name("furlpay.com"), "_acme-challenge.furlpay.com");
-        assert_eq!(dns01_record_name("www.furlpay.com"), "_acme-challenge.www.furlpay.com");
+        assert_eq!(
+            dns01_record_name("furlpay.com"),
+            "_acme-challenge.furlpay.com"
+        );
+        assert_eq!(
+            dns01_record_name("www.furlpay.com"),
+            "_acme-challenge.www.furlpay.com"
+        );
         assert_eq!(http01_path("abc"), "/.well-known/acme-challenge/abc");
     }
 
@@ -474,14 +510,20 @@ mod tests {
         });
         let directory = AcmeDirectory::parse(&value).expect("parse");
         assert_eq!(directory.new_order, "https://ca/new-order");
-        assert_eq!(directory.meta.as_ref().unwrap().caa_identities, vec!["ca.example"]);
+        assert_eq!(
+            directory.meta.as_ref().unwrap().caa_identities,
+            vec!["ca.example"]
+        );
         assert!(!directory.meta.unwrap().external_account_required);
     }
 
     #[test]
     fn directory_parsing_requires_the_mandatory_endpoints() {
         let value = serde_json::json!({ "newNonce": "https://ca/new-nonce" });
-        assert!(matches!(AcmeDirectory::parse(&value), Err(CertError::Acme(_))));
+        assert!(matches!(
+            AcmeDirectory::parse(&value),
+            Err(CertError::Acme(_))
+        ));
     }
 
     #[test]
@@ -493,7 +535,10 @@ mod tests {
             "newAccount": "https://ca/new-account",
             "newOrder": "https://ca/new-order"
         });
-        assert!(matches!(AcmeDirectory::parse(&value), Err(CertError::Acme(_))));
+        assert!(matches!(
+            AcmeDirectory::parse(&value),
+            Err(CertError::Acme(_))
+        ));
     }
 
     #[test]
@@ -501,7 +546,13 @@ mod tests {
         let pem = pem_block("CERTIFICATE", &"A".repeat(100));
         assert!(pem.starts_with("-----BEGIN CERTIFICATE-----\n"));
         assert!(pem.ends_with("-----END CERTIFICATE-----\n"));
-        let body_lines: Vec<&str> = pem.lines().filter(|line| !line.starts_with("-----")).collect();
-        assert_eq!(body_lines.iter().map(|line| line.len()).collect::<Vec<_>>(), vec![64, 36]);
+        let body_lines: Vec<&str> = pem
+            .lines()
+            .filter(|line| !line.starts_with("-----"))
+            .collect();
+        assert_eq!(
+            body_lines.iter().map(|line| line.len()).collect::<Vec<_>>(),
+            vec![64, 36]
+        );
     }
 }

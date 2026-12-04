@@ -1,0 +1,22 @@
+# ============================================================================
+# WireGuard server config for the relay VPS (Linux).  Install at
+# /etc/wireguard/wg0.conf and start with:  wg-quick up wg0
+#
+# The VPS owns the public IP for furlpay.com; it forwards :80/:443 over this
+# tunnel to the Windows workstation, which terminates TLS with Caddy.
+#
+# Replace the two placeholders, then run  deploy/dual/vps/bootstrap-vps.sh.
+# ============================================================================
+[Interface]
+Address    = 10.66.0.1/24
+ListenPort = 51820
+PrivateKey = VPS_PRIVATE_KEY_REPLACE_ME
+
+# NAT + forwarding are applied by bootstrap-vps.sh (nftables), not here, so the
+# rules survive `wg-quick down/up` independently.
+
+[Peer]
+# Windows workstation (client). Enable only the tunnel subnet: we do NOT want
+# the workstation's public traffic routed through the VPS.
+PublicKey  = WINDOWS_PUBLIC_KEY_REPLACE_ME
+AllowedIPs = 10.66.0.2/32

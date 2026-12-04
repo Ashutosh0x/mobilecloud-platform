@@ -253,3 +253,87 @@ test("client data may arrive base64url encoded, as browsers and Credential Manag
   assert.equal(signed.userId, "u1");
   db.close();
 });
+
+test("verifyAssertion rejects unapproved android:apk-key-hash origins and accepts configured ones", () => {
+  const db = freshDb();
+  const approvedHash = "test-apk-key-hash-base64url";
+  const badHash = "untrusted-hash";
+  const badAuth = createAuthenticator(RP_ID, `android:apk-key-hash:${badHash}`);
+  const goodAuth = createAuthenticator(RP_ID, `android:apk-key-hash:${approvedHash}`);
+
+  // Register badAuth while badHash is allowed, then assert when only approvedHash (or none) is configured.
+  const o1 = beginRegistration(db, { ...CONFIG, androidApkHashes: [badHash] }, { userId: "u1", email: "a@b.co", displayName: "A" });
+  finishRegistration(db, { ...CONFIG, androidApkHashes: [badHash] }, {
+    challengeId: o1.challenge_id,
+    credential: badAuth.registration((o1.publicKey as Record<string, unknown>).challenge as string),
+  });
+
+  const challengeHex = "a".repeat(64);
+  const challengeB64 = Buffer.from(challengeHex, "hex").toString("base64url");
+  assert.throws(
+    () => verifyAssertion(db, { ...CONFIG, androidApkHashes: [approvedHash] }, {
+      credential: badAuth.assertion(challengeB64),
+      expectedChallengeHex: challengeHex,
+    }),
+    (error: unknown) => error instanceof PasskeyError && error.status === 400,
+  );
+  assert.throws(
+    () => verifyAssertion(db, CONFIG, {
+      credential: badAuth.assertion(challengeB64),
+      expectedChallengeHex: challengeHex,
+    }),
+    (error: unknown) => error instanceof PasskeyError && error.status === 400,
+  );
+
+  const o2 = beginRegistration(db, { ...CONFIG, androidApkHashes: [approvedHash] }, { userId: "u1", email: "a@b.co", displayName: "A" });
+  finishRegistration(db, { ...CONFIG, androidApkHashes: [approvedHash] }, {
+    challengeId: o2.challenge_id,
+    credential: goodAuth.registration((o2.publicKey as Record<string, unknown>).challenge as string),
+  });
+  const ok = verifyAssertion(db, { ...CONFIG, androidApkHashes: [approvedHash] }, {
+    credential: goodAuth.assertion(challengeB64),
+    expectedChallengeHex: challengeHex,
+  });
+  assert.equal(ok.userId, "u1");
+  db.close();
+});
+
+test("finishAuthentication and verifyAssertion reject signCount regression to zero after positive count", () => {
+  const db = freshDb();
+  const authenticator = createAuthenticator(RP_ID, ORIGIN);
+  const reg = beginRegistration(db, CONFIG, { userId: "u1", email: "a@b.co", displayName: "A" });
+  finishRegistration(db, CONFIG, {
+    challengeId: reg.challenge_id,
+    credential: authenticator.registration((reg.publicKey as Record<string, unknown>).challenge as string),
+  });
+
+  // Advance sign_count to 5 via verifyAssertion.
+  authenticator.setSignCount(4);
+  const chHex = "b".repeat(64);
+  const first = verifyAssertion(db, CONFIG, {
+    credential: authenticator.assertion(Buffer.from(chHex, "hex").toString("base64url")),
+    expectedChallengeHex: chHex,
+  });
+  assert.equal(first.signCount, 5);
+
+  // Resetting authenticator counter so next increment yields 0 (-1 -> 0) must fail both paths.
+  authenticator.setSignCount(-1);
+  assert.throws(
+    () => verifyAssertion(db, CONFIG, {
+      credential: authenticator.assertion(Buffer.from(chHex, "hex").toString("base64url")),
+      expectedChallengeHex: chHex,
+    }),
+    (error: unknown) => error instanceof PasskeyError && error.status === 401,
+  );
+
+  authenticator.setSignCount(-1);
+  const login = beginAuthentication(db, CONFIG, { email: "a@b.co" });
+  assert.throws(
+    () => finishAuthentication(db, CONFIG, {
+      challengeId: login.challenge_id,
+      credential: authenticator.assertion((login.publicKey as Record<string, unknown>).challenge as string),
+    }),
+    (error: unknown) => error instanceof PasskeyError && error.status === 401,
+  );
+  db.close();
+});

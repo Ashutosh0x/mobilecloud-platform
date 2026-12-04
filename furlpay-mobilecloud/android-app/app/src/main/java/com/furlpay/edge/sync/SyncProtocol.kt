@@ -6,9 +6,9 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 
 /**
  * Wire protocol shared with the Cloudflare Durable Object Sync Coordinator
@@ -99,12 +99,19 @@ data class SyncEventLive(
     val event: SyncEvent
 )
 
-/** DO -> Client: protocol or authorization error. */
+/**
+ * DO -> Client: protocol, authorization or per-mutation rejection.
+ *
+ * `idempotency_key` is optional: when present the node transitions exactly that
+ * outbox row to `CONFLICT_NEEDS_USER` instead of leaving it stuck in `SYNCING`
+ * (AND-07).
+ */
 @Serializable
 data class SyncError(
     val type: String = TYPE_ERROR,
     val code: String = "",
-    val message: String = ""
+    val message: String = "",
+    @SerialName("idempotency_key") val idempotencyKey: String? = null
 )
 
 /**
@@ -125,6 +132,16 @@ data class HeartbeatPayload(
     val timestamp: Long
 )
 
+/**
+ * Control-plane response to a heartbeat: the short-lived scoped lease the node
+ * presents on the sync socket and on subsequent heartbeats (AND-08).
+ */
+@Serializable
+data class LeaseResponse(
+    @SerialName("lease_token") val leaseToken: String = "",
+    @SerialName("expires_at") val expiresAt: Long = 0L
+)
+
 /** Typed inbound frame produced by [SyncFrames.parseInbound]. */
 sealed interface InboundFrame {
     data class Deltas(val frame: SyncDeltas) : InboundFrame
@@ -136,16 +153,28 @@ sealed interface InboundFrame {
 }
 
 /**
- * Encode/decode helper for the sync envelope. A single lenient [Json] instance
- * is reused across the app (also passed into `EdgeRepository`).
+ * Encode/decode helper for the sync envelope. A single strict [Json] instance is
+ * reused across the app (also passed into `EdgeRepository`).
  */
 object SyncFrames {
 
+    /**
+     * Hard cap on an inbound frame. A misbehaving or compromised peer must not
+     * force the node to materialise an arbitrarily large JSON tree on a
+     * battery/thermal-constrained device (AND-10).
+     */
+    const val MAX_INBOUND_FRAME_CHARS = 262_144
+
+    /**
+     * Strict wire decoder: unquoted/malformed JSON is rejected rather than
+     * silently coerced (`isLenient = false`). Unknown keys are still tolerated so
+     * the protocol can evolve additively.
+     */
     val json: Json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
         explicitNulls = false
-        isLenient = true
+        isLenient = false
     }
 
     fun encodeHello(frame: SyncHello): String =
@@ -157,14 +186,21 @@ object SyncFrames {
     fun encodeHeartbeat(frame: HeartbeatPayload): String =
         json.encodeToString(HeartbeatPayload.serializer(), frame)
 
+    /** Decodes a heartbeat lease response; `null` when it is not a lease body. */
+    fun decodeLease(text: String): LeaseResponse? =
+        runCatching {
+            json.decodeFromJsonElement(LeaseResponse.serializer(), json.parseToJsonElement(text))
+        }.getOrNull()
+
     /**
      * Decodes a DO -> Client frame by peeking at its `"type"` discriminator.
-     * Never throws: malformed frames resolve to [InboundFrame.Unknown].
+     * Never throws: oversized or malformed frames resolve to [InboundFrame.Unknown].
      */
     fun parseInbound(text: String): InboundFrame {
+        if (text.length > MAX_INBOUND_FRAME_CHARS) return InboundFrame.Unknown
         val root = runCatching { json.parseToJsonElement(text).jsonObject }.getOrNull()
             ?: return InboundFrame.Unknown
-        val type = root["type"]?.jsonPrimitive?.contentOrNullSafe() ?: return InboundFrame.Unknown
+        val type = (root["type"] as? JsonPrimitive)?.content ?: return InboundFrame.Unknown
         return runCatching {
             when (type) {
                 TYPE_SYNC_DELTAS ->
@@ -181,7 +217,4 @@ object SyncFrames {
             }
         }.getOrDefault(InboundFrame.Unknown)
     }
-
-    private fun kotlinx.serialization.json.JsonPrimitive.contentOrNullSafe(): String? =
-        if (isString) content else content
 }

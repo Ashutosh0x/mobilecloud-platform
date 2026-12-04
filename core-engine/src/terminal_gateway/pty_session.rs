@@ -146,10 +146,7 @@ impl PtySession {
         cmd.env("HOME", shell_home.to_string_lossy().to_string());
         cmd.env(
             "PATH",
-            format!(
-                "{}:/system/bin:/vendor/bin",
-                engine_bin.to_string_lossy()
-            ),
+            format!("{}:/system/bin:/vendor/bin", engine_bin.to_string_lossy()),
         );
         cmd.env("PS1", "mobilecloud$ ");
         cmd.env("SHELL", shell);
@@ -236,7 +233,13 @@ fn shell_path(engine_bin: &std::path::Path) -> String {
 /// is genuinely absent, not merely unbundled.
 fn find_executable(name: &str, engine_bin: &std::path::Path) -> Option<PathBuf> {
     let mut dirs: Vec<PathBuf> = vec![engine_bin.to_path_buf()];
-    for dir in ["/system/bin", "/vendor/bin", "/usr/bin", "/usr/local/bin", "/bin"] {
+    for dir in [
+        "/system/bin",
+        "/vendor/bin",
+        "/usr/bin",
+        "/usr/local/bin",
+        "/bin",
+    ] {
         dirs.push(PathBuf::from(dir));
     }
     if let Ok(path) = std::env::var("PATH") {

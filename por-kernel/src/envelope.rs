@@ -272,8 +272,8 @@ impl EvidenceEnvelope {
         if now_utc < 0 {
             return Err(PoRError::InvalidTimestamp);
         }
-        let payload_value = serde_json::to_value(&payload)
-            .map_err(|_| PoRError::InvalidEvidence)?;
+        let payload_value =
+            serde_json::to_value(&payload).map_err(|_| PoRError::InvalidEvidence)?;
         let digest = sha256_hex(canonicalize(&payload_value)?.as_bytes());
         Ok(EvidenceEnvelope {
             header,
@@ -309,8 +309,8 @@ impl EvidenceEnvelope {
         }
         // 3. Recompute the canonical payload digest — any byte-level drift
         //    (field reordering, float formatting) invalidates the envelope.
-        let payload_value = serde_json::to_value(&self.payload)
-            .map_err(|_| PoRError::InvalidEvidence)?;
+        let payload_value =
+            serde_json::to_value(&self.payload).map_err(|_| PoRError::InvalidEvidence)?;
         let recomputed = sha256_hex(canonicalize(&payload_value)?.as_bytes());
         if normalize_hash_field(&self.integrity.canonical_payload_hash) != recomputed {
             return Err(PoRError::InvalidEvidence);
@@ -337,7 +337,9 @@ impl EvidenceEnvelope {
     /// Enforce monotonic sequence numbers against the previously consumed
     /// envelope for this asset (replay defense; on-chain contract re-checks).
     pub fn validate_monotonic(&self, last_sequence: u64) -> Result<(), PoRError> {
-        if self.integrity.sequence_number != last_sequence.wrapping_add(1) || last_sequence == u64::MAX {
+        if self.integrity.sequence_number != last_sequence.wrapping_add(1)
+            || last_sequence == u64::MAX
+        {
             return Err(PoRError::NonMonotonicSequence);
         }
         Ok(())
@@ -347,9 +349,18 @@ impl EvidenceEnvelope {
     /// signature is computed (header.digest binding).
     pub fn canonical_source_message(&self) -> Result<Vec<u8>, PoRError> {
         let mut map = Map::new();
-        map.insert("canonical_payload_hash".into(), Value::String(self.integrity.canonical_payload_hash.clone()));
-        map.insert("sequence_number".into(), Value::from(self.integrity.sequence_number));
-        map.insert("snapshot_timestamp_utc".into(), Value::from(self.payload.snapshot_timestamp_utc));
+        map.insert(
+            "canonical_payload_hash".into(),
+            Value::String(self.integrity.canonical_payload_hash.clone()),
+        );
+        map.insert(
+            "sequence_number".into(),
+            Value::from(self.integrity.sequence_number),
+        );
+        map.insert(
+            "snapshot_timestamp_utc".into(),
+            Value::from(self.payload.snapshot_timestamp_utc),
+        );
         let canonical = canonicalize(&Value::Object(map))?;
         Ok(canonical.into_bytes())
     }
@@ -430,8 +441,14 @@ mod tests {
 
     #[test]
     fn seal_then_validate_roundtrip() {
-        let env = EvidenceEnvelope::seal(sample_header(), sample_payload(), 108422, "sig".into(), 1_774_087_200)
-            .unwrap();
+        let env = EvidenceEnvelope::seal(
+            sample_header(),
+            sample_payload(),
+            108422,
+            "sig".into(),
+            1_774_087_200,
+        )
+        .unwrap();
         assert_eq!(env.integrity.sequence_number, 108422);
         assert_eq!(
             env.integrity.valid_until_utc - env.payload.snapshot_timestamp_utc,
@@ -442,16 +459,28 @@ mod tests {
 
     #[test]
     fn tampered_payload_fails_digest_check() {
-        let mut env =
-            EvidenceEnvelope::seal(sample_header(), sample_payload(), 1, "sig".into(), 1_774_087_200).unwrap();
+        let mut env = EvidenceEnvelope::seal(
+            sample_header(),
+            sample_payload(),
+            1,
+            "sig".into(),
+            1_774_087_200,
+        )
+        .unwrap();
         env.payload.settled_shares = "1".into();
         assert_eq!(env.validate(1_774_087_300), Err(PoRError::InvalidEvidence));
     }
 
     #[test]
     fn expired_envelope_is_stale() {
-        let env =
-            EvidenceEnvelope::seal(sample_header(), sample_payload(), 1, "sig".into(), 1_774_087_200).unwrap();
+        let env = EvidenceEnvelope::seal(
+            sample_header(),
+            sample_payload(),
+            1,
+            "sig".into(),
+            1_774_087_200,
+        )
+        .unwrap();
         let late = env.integrity.valid_until_utc + 1;
         assert_eq!(env.validate(late), Err(PoRError::StaleEvidence));
     }
@@ -460,7 +489,8 @@ mod tests {
     fn rehypothecated_payload_rejected() {
         let mut payload = sample_payload();
         payload.shares_on_loan = "5000".into();
-        let env = EvidenceEnvelope::seal(sample_header(), payload, 1, "sig".into(), 1_774_087_200).unwrap();
+        let env = EvidenceEnvelope::seal(sample_header(), payload, 1, "sig".into(), 1_774_087_200)
+            .unwrap();
         assert_eq!(
             env.validate(1_774_087_300),
             Err(PoRError::RehypothecationDetected)
@@ -469,12 +499,25 @@ mod tests {
 
     #[test]
     fn monotonic_sequence_enforced() {
-        let env = EvidenceEnvelope::seal(sample_header(), sample_payload(), 5, "sig".into(), 1_774_087_200).unwrap();
+        let env = EvidenceEnvelope::seal(
+            sample_header(),
+            sample_payload(),
+            5,
+            "sig".into(),
+            1_774_087_200,
+        )
+        .unwrap();
         assert!(env.validate_monotonic(4).is_ok());
-        assert_eq!(env.validate_monotonic(6), Err(PoRError::NonMonotonicSequence));
+        assert_eq!(
+            env.validate_monotonic(6),
+            Err(PoRError::NonMonotonicSequence)
+        );
         assert_eq!(env.validate_monotonic(4), Ok(()));
         // Replay of an already-consumed sequence must fail.
-        assert_eq!(env.validate_monotonic(5), Err(PoRError::NonMonotonicSequence));
+        assert_eq!(
+            env.validate_monotonic(5),
+            Err(PoRError::NonMonotonicSequence)
+        );
     }
 
     #[test]

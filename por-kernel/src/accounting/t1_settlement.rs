@@ -100,8 +100,7 @@ impl ClearingCalendar {
         // 1st Sunday of November at 02:00 local — that instant is EDT,
         // i.e. 06:00 UTC. DST ends at or after it.
         let nov_1 = local_midnight_of_civil(year, 11, 1);
-        let nov_dst_end =
-            (nov_1 + first_sunday_offset_from(nov_1)) * 86_400 + 2 * 3600 + 4 * 3600;
+        let nov_dst_end = (nov_1 + first_sunday_offset_from(nov_1)) * 86_400 + 2 * 3600 + 4 * 3600;
         if timestamp_utc >= march_dst_start && timestamp_utc < nov_dst_end {
             4 * 3600
         } else {
@@ -121,7 +120,11 @@ impl ClearingCalendar {
         let market_close_utc = day_start_utc + MARKET_CLOSE_LOCAL_SECS;
 
         // T+1 for pre-close executions; T+2 for after-close executions.
-        let base_days = if executed_utc < market_close_utc { 1 } else { 2 };
+        let base_days = if executed_utc < market_close_utc {
+            1
+        } else {
+            2
+        };
         let settle_local_day = self.next_business_day(local_day, base_days);
         let settle_day_start_utc = Self::local_midnight_utc(settle_local_day);
         let settle_by_utc = settle_day_start_utc + DTC_SETTLE_LOCAL_SECS;
@@ -274,7 +277,9 @@ fn mul_div_u128(a: u128, num: u128, den: u128) -> Result<u128, PoRError> {
     let divided = product
         .checked_div(&U256::from_u128(den))
         .ok_or(PoRError::DivisionByZero)?;
-    divided.as_u128_checked().ok_or(PoRError::ArithmeticOverflow)
+    divided
+        .as_u128_checked()
+        .ok_or(PoRError::ArithmeticOverflow)
 }
 
 #[cfg(test)]
@@ -314,7 +319,10 @@ mod tests {
         match state {
             TransitState::InT1Window { settle_by_utc } => {
                 // Friday 2026-11-20 11:30 EST == 16:30 UTC.
-                assert_eq!(settle_by_utc, (THU_NOV19 + 1) * 86_400 + 16 * 3600 + 30 * 60);
+                assert_eq!(
+                    settle_by_utc,
+                    (THU_NOV19 + 1) * 86_400 + 16 * 3600 + 30 * 60
+                );
             }
             other => panic!("expected InT1Window, got {other:?}"),
         }
@@ -330,7 +338,10 @@ mod tests {
         match state {
             TransitState::InT1Window { settle_by_utc } => {
                 // Monday 2026-11-23 11:30 EST == 16:30 UTC.
-                assert_eq!(settle_by_utc, (THU_NOV19 + 4) * 86_400 + 16 * 3600 + 30 * 60);
+                assert_eq!(
+                    settle_by_utc,
+                    (THU_NOV19 + 4) * 86_400 + 16 * 3600 + 30 * 60
+                );
             }
             other => panic!("expected InT1Window, got {other:?}"),
         }
@@ -357,7 +368,10 @@ mod tests {
         match state {
             TransitState::InT1Window { settle_by_utc } => {
                 // Rolls Friday → Monday 2026-11-23 11:30 EST.
-                assert_eq!(settle_by_utc, (THU_NOV19 + 4) * 86_400 + 16 * 3600 + 30 * 60);
+                assert_eq!(
+                    settle_by_utc,
+                    (THU_NOV19 + 4) * 86_400 + 16 * 3600 + 30 * 60
+                );
             }
             other => panic!("expected InT1Window, got {other:?}"),
         }
@@ -374,7 +388,10 @@ mod tests {
             TransitState::InT1Window { settle_by_utc } => {
                 // T+2 from Thursday's perspective: Friday is T+1 (weekend-
                 // skipped), so settlement lands Monday 11:30 EST.
-                assert_eq!(settle_by_utc, (THU_NOV19 + 4) * 86_400 + 16 * 3600 + 30 * 60);
+                assert_eq!(
+                    settle_by_utc,
+                    (THU_NOV19 + 4) * 86_400 + 16 * 3600 + 30 * 60
+                );
             }
             other => panic!("expected InT1Window, got {other:?}"),
         }
@@ -417,7 +434,9 @@ mod tests {
             pending_deposits_transit: 150_000 * SHARE,
             pending_redeem_transit: 0,
         };
-        let states = vec![TransitState::InT1Window { settle_by_utc: 1_774_163_400 }];
+        let states = vec![TransitState::InT1Window {
+            settle_by_utc: 1_774_163_400,
+        }];
         let snapshot = compute_settlement_aware_ratio(&input, &states).unwrap();
         assert_eq!(snapshot.reconciliation.reserve_ratio_bps, 10_000);
         assert!(snapshot.transit_active);

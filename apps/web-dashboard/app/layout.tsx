@@ -18,16 +18,18 @@ const sans = localFont({
 });
 const mono = localFont({ variable: "--font-mono", src: "../fonts/geist_mono_400.ttf" });
 
+const APP_BRAND = process.env.NEXT_PUBLIC_APP_BRAND?.trim() || "MobileCloud";
+
 export const metadata: Metadata = {
-  title: { default: "FurlPay · MobileCloud", template: "%s · FurlPay" },
-  description: "FurlPay identity, passkeys, sessions and edge control plane.",
-  applicationName: "FurlPay Identity",
+  title: { default: `${APP_BRAND} Console`, template: `%s · ${APP_BRAND}` },
+  description: `${APP_BRAND} identity, passkeys, sessions, builds, and edge control plane.`,
+  applicationName: `${APP_BRAND} Console`,
   manifest: "/manifest.webmanifest",
   icons: {
     icon: [{ url: "/favicon.png", sizes: "64x64", type: "image/png" }],
     apple: [{ url: "/icons/apple-touch-icon.png", sizes: "180x180", type: "image/png" }],
   },
-  appleWebApp: { capable: true, title: "FurlPay", statusBarStyle: "black-translucent" },
+  appleWebApp: { capable: true, title: APP_BRAND, statusBarStyle: "black-translucent" },
   formatDetection: { telephone: false },
 };
 

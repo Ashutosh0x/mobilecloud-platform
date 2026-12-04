@@ -37,12 +37,18 @@ const PROTOCOL_PATH = "/api/realtime";
 const MAX_OUTBOUND = 512 * 1024;
 const PROD = process.env.NODE_ENV === "production";
 const origins = new Set();
-try {
-  const url = new URL(process.env.MOBILECLOUD_PUBLIC_ORIGIN ?? "");
-  if ((url.protocol === "https:" || (!PROD && url.protocol === "http:")) && !url.username && !url.password && url.pathname === "/" && !url.search && !url.hash) {
-    origins.add(url.origin);
-  }
-} catch { /* Invalid or absent config never creates a production allowlist. */ }
+function registerOriginCandidate(raw) {
+  try {
+    const url = new URL((raw ?? "").trim());
+    if ((url.protocol === "https:" || (!PROD && url.protocol === "http:")) && !url.username && !url.password && url.pathname === "/" && !url.search && !url.hash) {
+      origins.add(url.origin);
+    }
+  } catch { /* Invalid or absent config never creates a production allowlist. */ }
+}
+registerOriginCandidate(process.env.MOBILECLOUD_PUBLIC_ORIGIN);
+for (const entry of (process.env.MOBILECLOUD_TRUSTED_ORIGINS ?? "").split(/[\s,]+/)) {
+  if (entry) registerOriginCandidate(entry);
+}
 if (!PROD && !process.env.MOBILECLOUD_PUBLIC_ORIGIN && Number.isInteger(WEB_PORT) && WEB_PORT > 0 && WEB_PORT <= 65535) {
   for (const host of ["localhost", "127.0.0.1", "[::1]"]) origins.add(new URL(`http://${host}:${WEB_PORT}`).origin);
 }
@@ -62,6 +68,7 @@ const EVENT_TYPES = new Set([
   "deployment.started", "deployment.updated", "deployment.completed", "deployment.failed",
   "build.started", "build.updated", "build.completed", "build.failed",
   "configuration.updated", "notification.created", "notification.read",
+  "por.attested",
   "server.status_changed",
   "device.pairing.created", "device.pairing.scanned",
   "device.pairing.approval_requested", "device.pairing.approved",
@@ -96,7 +103,7 @@ function openDatabase() {
     sessionLookup = handle.prepare(`
       SELECT u.id AS userId, u.name, s.id AS sessionId
       FROM sessions s JOIN users u ON u.id = s.user_id
-      WHERE s.token_hash = ? AND s.expires_at > ? AND s.csrf IS NOT NULL
+      WHERE s.token_hash = ? AND s.expires_at > ? AND s.csrf IS NOT NULL AND u.active = 1
         AND (s.device_id IS NULL OR EXISTS (
           SELECT 1 FROM connected_devices d JOIN access_tokens t ON t.id = d.token_id AND t.owner_id = d.owner_id
           WHERE d.id = s.device_id AND d.owner_id = s.user_id AND d.revoked = 0 AND t.expires_at > ?
@@ -105,7 +112,7 @@ function openDatabase() {
       SELECT u.id AS userId, u.name, NULL AS sessionId
       FROM access_tokens t JOIN users u ON u.id = t.owner_id
       LEFT JOIN connected_devices d ON d.token_id = t.id AND d.owner_id = u.id
-      WHERE t.token_hash = ? AND t.expires_at > ? AND (d.id IS NULL OR d.revoked = 0)`);
+      WHERE t.token_hash = ? AND t.expires_at > ? AND u.active = 1 AND (d.id IS NULL OR d.revoked = 0)`);
     db = handle;
     return db;
   } finally {
@@ -328,13 +335,19 @@ class Connection {
       case "subscribe":
         this.subscriptions = normalizeTypes(message.types);
         if (this.subscriptions === undefined) return this.badTypes();
-        this.send({ type: "subscribed", subscriptions: this.subscriptions ?? "all" });
+        this.send({ type: "subscribed", subscriptions: this.subscriptions ? [...this.subscriptions] : "all" });
         break;
-      case "unsubscribe":
-        this.subscriptions = normalizeTypes(message.types);
-        if (this.subscriptions === undefined) return this.badTypes();
-        this.send({ type: "unsubscribed", subscriptions: this.subscriptions ?? "all" });
+      case "unsubscribe": {
+        const toRemove = normalizeTypes(message.types);
+        if (toRemove === undefined) return this.badTypes();
+        if (toRemove === null || this.subscriptions === null) {
+          this.subscriptions = new Set();
+        } else {
+          for (const type of toRemove) this.subscriptions.delete(type);
+        }
+        this.send({ type: "unsubscribed", subscriptions: [...this.subscriptions] });
         break;
+      }
       case "ping":
         this.send({ type: "pong", id: message.id ?? null, at: Date.now() });
         break;
@@ -535,7 +548,10 @@ function tooManyUpgrades(peer) {
   const now = Date.now();
   for (const [ip, window] of upgradeAttempts) if (window.until <= now) upgradeAttempts.delete(ip);
   if (!upgradeAttempts.has(peer)) {
-    if (upgradeAttempts.size >= 1024) return true;
+    if (upgradeAttempts.size >= 1024) {
+      const oldestKey = upgradeAttempts.keys().next().value;
+      if (oldestKey !== undefined) upgradeAttempts.delete(oldestKey);
+    }
     upgradeAttempts.set(peer, { count: 0, until: now + 10_000 });
   }
   return ++upgradeAttempts.get(peer).count > 100;

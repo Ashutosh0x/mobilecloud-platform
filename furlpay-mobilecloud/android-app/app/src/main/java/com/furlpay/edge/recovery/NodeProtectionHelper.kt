@@ -28,15 +28,11 @@ object NodeProtectionHelper {
     }
 
     /**
-     * Prefer the explicit request flow (justified under the app's core
-     * functionality / sideloaded fleet policy); callers may fall back to the
-     * read-only settings list when the platform rejects the direct request.
+     * AND-13: the restricted `ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` direct
+     * request (and its `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` permission) is
+     * deliberately **not** used, so the app stays within Google Play policy. The
+     * user is routed through this read-only settings list instead.
      */
-    fun requestBatteryExemptionIntent(context: Context): Intent =
-        Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
-            data = Uri.parse("package:${context.packageName}")
-        }
-
     fun batteryOptimizationSettingsIntent(): Intent =
         Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
 

@@ -147,7 +147,8 @@ class RealtimeClient(private val scope: CoroutineScope) {
             raw.tcpNoDelay = true
             raw.connect(InetSocketAddress(origin.host, origin.port), CONNECT_TIMEOUT)
             raw.soTimeout = CONNECT_TIMEOUT
-            val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
+            val factory = CloudPinning.sslSocketFactoryFor(origin.host)
+                ?: (SSLSocketFactory.getDefault() as SSLSocketFactory)
             (factory.createSocket(raw, origin.host, origin.port, true) as SSLSocket).use { tls ->
                 tls.soTimeout = CONNECT_TIMEOUT
                 tls.sslParameters = tls.sslParameters.apply { endpointIdentificationAlgorithm = "HTTPS" }

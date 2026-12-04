@@ -626,9 +626,10 @@ export function finishAuthentication(
     throw new PasskeyError(401, "That signature did not verify.");
   }
 
-  // A counter that moves backwards means a cloned authenticator. Counters that
-  // stay at zero are ignored, because some authenticators never increment it.
-  if (stored.sign_count > 0 && parsed.signCount > 0 && parsed.signCount <= stored.sign_count) {
+  // A counter that moves backwards (including resetting to 0 after a positive
+  // counter was recorded) means a cloned authenticator. Counters that stay at
+  // zero when the stored count is also zero remain accepted.
+  if (stored.sign_count > 0 && (parsed.signCount === 0 || parsed.signCount <= stored.sign_count)) {
     throw new PasskeyError(401, "That credential was already used. Sign in again.");
   }
 
@@ -681,7 +682,13 @@ export function verifyAssertion(
   }
   const origin = input.expectedOrigin ?? config.origin;
   if (typeof parsed.origin !== "string") throw new PasskeyError(400, "The authenticator returned no origin.");
-  if (!parsed.origin.startsWith("android:apk-key-hash:") && parsed.origin !== origin) {
+  if (parsed.origin.startsWith("android:apk-key-hash:")) {
+    const hash = parsed.origin.slice("android:apk-key-hash:".length);
+    const allowedHashes = config.androidApkHashes ?? [];
+    if (!allowedHashes.includes(hash) && !allowedHashes.includes(hash.toLowerCase())) {
+      throw new PasskeyError(400, "That Android app is not an approved passkey origin.");
+    }
+  } else if (parsed.origin !== origin) {
     throw new PasskeyError(400, "That request came from a different origin.");
   }
 
@@ -716,7 +723,7 @@ export function verifyAssertion(
   if (!verifySignature((jwk.alg as number) ?? ES256, jwk, signed, Buffer.from(signature, "base64url"))) {
     throw new PasskeyError(401, "That signature did not verify.");
   }
-  if (stored.sign_count > 0 && parsedAuth.signCount > 0 && parsedAuth.signCount <= stored.sign_count) {
+  if (stored.sign_count > 0 && (parsedAuth.signCount === 0 || parsedAuth.signCount <= stored.sign_count)) {
     throw new PasskeyError(401, "That credential was already used. Sign in again.");
   }
   tx(db, () => {

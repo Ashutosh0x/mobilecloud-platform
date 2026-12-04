@@ -78,10 +78,9 @@ impl Blocklist {
     /// ]
     /// ```
     pub fn load_from_file(&self, path: &Path) -> Result<usize, BlocklistError> {
-        let data = std::fs::read_to_string(path)
-            .map_err(|e| BlocklistError::Io(e.to_string()))?;
-        let entries: Vec<BlocklistEntry> = serde_json::from_str(&data)
-            .map_err(|e| BlocklistError::Parse(e.to_string()))?;
+        let data = std::fs::read_to_string(path).map_err(|e| BlocklistError::Io(e.to_string()))?;
+        let entries: Vec<BlocklistEntry> =
+            serde_json::from_str(&data).map_err(|e| BlocklistError::Parse(e.to_string()))?;
 
         let now = Instant::now();
         let mut loaded = 0usize;

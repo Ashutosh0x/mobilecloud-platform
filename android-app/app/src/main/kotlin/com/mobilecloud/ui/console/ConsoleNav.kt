@@ -42,6 +42,7 @@ val ConsoleGroups: List<NavGroup> = listOf(
             NavItem("/projects", "Projects", Icons.Filled.Folder),
             NavItem("/deployments", "Deployments", Icons.Filled.RocketLaunch),
             NavItem("/builds", "Builds", Icons.Filled.RocketLaunch),
+            NavItem("/github", "GitHub", Icons.Filled.AccountTree),
         ),
     ),
     NavGroup(
@@ -58,7 +59,8 @@ val ConsoleGroups: List<NavGroup> = listOf(
         "Security",
         listOf(
             NavItem("/notifications", "Notifications", Icons.Filled.Notifications),
-                        NavItem("/firewall", "Firewall", Icons.Filled.Shield),
+            NavItem("/security", "Security", Icons.Filled.Security),
+            NavItem("/firewall", "Firewall", Icons.Filled.Shield),
             NavItem("/device", "Link device", Icons.Filled.Security),
             NavItem("/settings", "Settings", Icons.Filled.Settings),
         ),
@@ -70,6 +72,9 @@ val ConsoleGroups: List<NavGroup> = listOf(
             NavItem("/regions", "Regions", Icons.Filled.Language),
             NavItem("/cdn", "CDN", Icons.Filled.Storage),
             NavItem("/fleet", "Fleet", Icons.Filled.Smartphone),
+            NavItem("/mesh", "Mesh", Icons.Filled.Language),
+            NavItem("/chains", "Chains", Icons.Filled.AccountTree),
+            NavItem("/reserve", "Reserve", Icons.Filled.Shield),
             NavItem("/furlpay", "FurlPay", Icons.Filled.CreditCard),
             NavItem("/compliance", "Compliance", Icons.Filled.Shield),
         ),

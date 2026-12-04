@@ -21,6 +21,7 @@ import {
   type ZoneClassification,
 } from "./dns-providers.ts";
 import { namecheapProvider } from "./namecheap.ts";
+import { cloudflareProvider } from "./cloudflare.ts";
 import { dnsChange } from "./dns-audit.ts";
 
 /**
@@ -42,6 +43,7 @@ import { dnsChange } from "./dns-audit.ts";
  */
 
 registerProvider(namecheapProvider);
+registerProvider(cloudflareProvider);
 
 export class HubError extends Error {
   status: number;
@@ -1314,8 +1316,29 @@ export async function dnshubRoute(
   return null;
 }
 
-async function readJson(req: Request): Promise<Record<string, unknown> | null> {
-  const value = await req.json().catch(() => null);
+async function readJson(req: Request, maxBytes = 256 * 1024): Promise<Record<string, unknown> | null> {
+  if (Number(req.headers.get("content-length")) > maxBytes) throw new HubError(413, "Request body is too large.");
+  const reader = req.body?.getReader();
+  const chunks: Uint8Array[] = [];
+  let length = 0;
+  if (reader) {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      length += value.byteLength;
+      if (length > maxBytes) {
+        void reader.cancel().catch(() => undefined);
+        throw new HubError(413, "Request body is too large.");
+      }
+      chunks.push(value);
+    }
+  }
+  let value: unknown = null;
+  try {
+    value = JSON.parse(Buffer.concat(chunks, length).toString("utf8"));
+  } catch {
+    return null;
+  }
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   return value as Record<string, unknown>;
 }

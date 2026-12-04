@@ -20,7 +20,8 @@ impl std::fmt::Debug for TestnetDevelopmentSigner {
 
 impl TestnetDevelopmentSigner {
     pub fn from_env(network: ExecutionNetwork) -> Result<Self, ExecError> {
-        let secret = std::env::var("MOBILECLOUD_STELLAR_SECRET").map_err(|_| ExecError::SignerUnavailable)?;
+        let secret = std::env::var("MOBILECLOUD_STELLAR_SECRET")
+            .map_err(|_| ExecError::SignerUnavailable)?;
         Self::from_secret(network, &secret)
     }
 
@@ -29,7 +30,9 @@ impl TestnetDevelopmentSigner {
             return Err(ExecError::MainnetDisabled);
         }
         let raw = decode_seed(secret).map_err(|_| ExecError::SignerUnavailable)?;
-        Ok(Self { key: SigningKey::from_bytes(&raw) })
+        Ok(Self {
+            key: SigningKey::from_bytes(&raw),
+        })
     }
 
     pub fn signing_key(&self) -> &SigningKey {
@@ -77,7 +80,8 @@ mod tests {
         let secret = sample_secret();
         assert!(TestnetDevelopmentSigner::from_secret(ExecutionNetwork::Mainnet, &secret).is_err());
         assert!(TestnetDevelopmentSigner::from_secret(ExecutionNetwork::Paper, &secret).is_err());
-        let signer = TestnetDevelopmentSigner::from_secret(ExecutionNetwork::Testnet, &secret).unwrap();
+        let signer =
+            TestnetDevelopmentSigner::from_secret(ExecutionNetwork::Testnet, &secret).unwrap();
         let rendered = format!("{signer:?}");
         assert!(!rendered.contains(&secret));
         assert!(rendered.contains("redacted"));

@@ -47,12 +47,23 @@ pub struct AppState<S: DnsStore + 'static> {
 /// everything else is behind the bearer token when one is configured.
 pub fn router<S: DnsStore + 'static>(state: Arc<AppState<S>>) -> Router {
     let protected = Router::new()
-        .route("/api/v1/dns/zones", get(list_zones::<S>).post(create_zone::<S>))
-        .route("/api/v1/dns/zones/:zone", get(get_zone::<S>).delete(delete_zone::<S>))
-        .route("/api/v1/dns/zones/:zone/records", get(list_records::<S>).post(create_record::<S>))
+        .route(
+            "/api/v1/dns/zones",
+            get(list_zones::<S>).post(create_zone::<S>),
+        )
+        .route(
+            "/api/v1/dns/zones/:zone",
+            get(get_zone::<S>).delete(delete_zone::<S>),
+        )
+        .route(
+            "/api/v1/dns/zones/:zone/records",
+            get(list_records::<S>).post(create_record::<S>),
+        )
         .route(
             "/api/v1/dns/zones/:zone/records/:id",
-            get(get_record::<S>).put(update_record::<S>).delete(delete_record::<S>),
+            get(get_record::<S>)
+                .put(update_record::<S>)
+                .delete(delete_record::<S>),
         );
 
     let protected = match state.api_token.clone() {
@@ -89,7 +100,10 @@ pub struct ApiError {
 
 impl ApiError {
     pub fn new(status: StatusCode, message: impl Into<String>) -> Self {
-        Self { status, message: message.into() }
+        Self {
+            status,
+            message: message.into(),
+        }
     }
     pub fn bad_request(message: impl Into<String>) -> Self {
         Self::new(StatusCode::BAD_REQUEST, message)
@@ -320,7 +334,9 @@ async fn update_record<S: DnsStore + 'static>(
 ) -> Result<Json<RecordDto>, ApiError> {
     let zone = require_zone(&state, &zone).await?;
     if state.store.get_record(&zone, id).await.is_none() {
-        return Err(ApiError::not_found(format!("record {id} not found in zone '{zone}'")));
+        return Err(ApiError::not_found(format!(
+            "record {id} not found in zone '{zone}'"
+        )));
     }
     let record = build_record(&zone, Some(id), &body)?;
     guard_cname_coexistence(&state, &record).await?;
@@ -398,7 +414,10 @@ async fn guard_cname_coexistence<S: DnsStore + 'static>(
             others.len()
         )));
     }
-    if others.iter().any(|other| other.record_type == RecordType::Cname) {
+    if others
+        .iter()
+        .any(|other| other.record_type == RecordType::Cname)
+    {
         return Err(ApiError::conflict(format!(
             "'{fqdn}' is a CNAME; add {} records at a different name",
             record.record_type.as_str()
@@ -426,7 +445,8 @@ fn validate_zone(raw: &str) -> Result<String, ApiError> {
             "zone domain must be a registrable domain such as 'furlpay.com'",
         ));
     }
-    crate::record::validate_hostname(&canonical).map_err(|error| ApiError::bad_request(error.to_string()))?;
+    crate::record::validate_hostname(&canonical)
+        .map_err(|error| ApiError::bad_request(error.to_string()))?;
     Ok(canonical)
 }
 
@@ -475,7 +495,12 @@ mod tests {
     async fn send(app: Router, request: Request<Body>) -> (StatusCode, Value) {
         let response = app.oneshot(request).await.expect("router is infallible");
         let status = response.status();
-        let bytes = response.into_body().collect().await.expect("body").to_bytes();
+        let bytes = response
+            .into_body()
+            .collect()
+            .await
+            .expect("body")
+            .to_bytes();
         let value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
         (status, value)
     }
@@ -492,7 +517,11 @@ mod tests {
     async fn seed_zone(app: Router) -> Router {
         let (status, _) = send(
             app.clone(),
-            json_request("POST", "/api/v1/dns/zones", json!({ "domain": "furlpay.com", "owner_id": "ashutosh0x" })),
+            json_request(
+                "POST",
+                "/api/v1/dns/zones",
+                json!({ "domain": "furlpay.com", "owner_id": "ashutosh0x" }),
+            ),
         )
         .await;
         assert_eq!(status, StatusCode::CREATED);
@@ -504,14 +533,22 @@ mod tests {
         let (app, _state) = test_app();
         let app = seed_zone(app).await;
 
-        let (status, body) = send(app.clone(), json_request("GET", "/api/v1/dns/zones", json!(null))).await;
+        let (status, body) = send(
+            app.clone(),
+            json_request("GET", "/api/v1/dns/zones", json!(null)),
+        )
+        .await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body.as_array().map(Vec::len), Some(1));
 
         // A duplicate zone is a conflict, not a silent overwrite.
         let (status, _) = send(
             app.clone(),
-            json_request("POST", "/api/v1/dns/zones", json!({ "domain": "furlpay.com" })),
+            json_request(
+                "POST",
+                "/api/v1/dns/zones",
+                json!({ "domain": "furlpay.com" }),
+            ),
         )
         .await;
         assert_eq!(status, StatusCode::CONFLICT);
@@ -522,7 +559,11 @@ mod tests {
         let (app, _state) = test_app();
         let (status, zone) = send(
             app.clone(),
-            json_request("POST", "/api/v1/dns/zones", json!({ "domain": "furlpay.com" })),
+            json_request(
+                "POST",
+                "/api/v1/dns/zones",
+                json!({ "domain": "furlpay.com" }),
+            ),
         )
         .await;
         assert_eq!(status, StatusCode::CREATED);
@@ -560,8 +601,14 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::CREATED);
-        assert_eq!(created["name"], "auth", "an absolute name collapses to its label");
-        assert_eq!(created["type"], "CNAME", "types are normalised to upper case");
+        assert_eq!(
+            created["name"], "auth",
+            "an absolute name collapses to its label"
+        );
+        assert_eq!(
+            created["type"], "CNAME",
+            "types are normalised to upper case"
+        );
         assert_eq!(created["ttl"], crate::record::DEFAULT_TTL);
 
         let (status, listed) = send(
@@ -618,14 +665,22 @@ mod tests {
 
         let (status, _) = send(
             app.clone(),
-            json_request("DELETE", &format!("/api/v1/dns/zones/furlpay.com/records/{id}"), json!(null)),
+            json_request(
+                "DELETE",
+                &format!("/api/v1/dns/zones/furlpay.com/records/{id}"),
+                json!(null),
+            ),
         )
         .await;
         assert_eq!(status, StatusCode::OK);
 
         let (status, _) = send(
             app,
-            json_request("GET", &format!("/api/v1/dns/zones/furlpay.com/records/{id}"), json!(null)),
+            json_request(
+                "GET",
+                &format!("/api/v1/dns/zones/furlpay.com/records/{id}"),
+                json!(null),
+            ),
         )
         .await;
         assert_eq!(status, StatusCode::NOT_FOUND);
@@ -650,7 +705,11 @@ mod tests {
 
         let (status, _) = send(
             app,
-            json_request("GET", "/api/v1/dns/zones/other.example/records", json!(null)),
+            json_request(
+                "GET",
+                "/api/v1/dns/zones/other.example/records",
+                json!(null),
+            ),
         )
         .await;
         assert_eq!(status, StatusCode::NOT_FOUND);
@@ -751,7 +810,8 @@ mod tests {
     async fn health_reports_counts() {
         let (app, _state) = test_app();
         let app = seed_zone(app).await;
-        let (status, body) = send(app, json_request("GET", "/api/v1/dns/health", json!(null))).await;
+        let (status, body) =
+            send(app, json_request("GET", "/api/v1/dns/health", json!(null))).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["status"], "ok");
         assert_eq!(body["zones"], 1);
@@ -771,6 +831,9 @@ mod tests {
         assert_eq!(relative_name("furlpay.com", "furlpay.com"), "");
         assert_eq!(relative_name("furlpay.com", "auth"), "auth");
         assert_eq!(relative_name("furlpay.com", "auth.furlpay.com"), "auth");
-        assert_eq!(relative_name("furlpay.com", "_acme-challenge.furlpay.com"), "_acme-challenge");
+        assert_eq!(
+            relative_name("furlpay.com", "_acme-challenge.furlpay.com"),
+            "_acme-challenge"
+        );
     }
 }

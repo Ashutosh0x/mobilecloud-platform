@@ -44,7 +44,7 @@ RUN groupadd --gid 10001 app \
  && mkdir -p /app/data && chown app:app /app/data
 
 COPY --from=builder --chown=app:app /app/.next-production ./.next-production
-COPY --from=builder --chown=app:app /app/node_modules ./node_modules
+COPY --from=prod-deps --chown=app:app /app/node_modules ./node_modules
 COPY --from=builder --chown=app:app /app/package.json ./package.json
 COPY --from=builder --chown=app:app /app/next.config.mjs ./next.config.mjs
 COPY --from=builder --chown=app:app /app/public ./public

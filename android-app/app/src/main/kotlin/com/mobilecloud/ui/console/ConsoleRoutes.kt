@@ -5,6 +5,7 @@ import com.mobilecloud.console.ConsoleStore
 import com.mobilecloud.ui.console.pages.AnalyticsPage
 import com.mobilecloud.ui.console.pages.BillingPage
 import com.mobilecloud.ui.console.pages.BuildsPage
+import com.mobilecloud.ui.console.pages.ChainsPage
 import com.mobilecloud.ui.console.pages.DatabasesPage
 import com.mobilecloud.ui.console.pages.DeploymentsPage
 import com.mobilecloud.ui.console.pages.DevicePage
@@ -12,7 +13,9 @@ import com.mobilecloud.ui.console.pages.DomainsPage
 import com.mobilecloud.ui.console.pages.ExecutionsPage
 import com.mobilecloud.ui.console.pages.FirewallPage
 import com.mobilecloud.ui.console.pages.FunctionsPage
+import com.mobilecloud.ui.console.pages.GitHubPage
 import com.mobilecloud.ui.console.pages.LogsPage
+import com.mobilecloud.ui.console.pages.MeshPage
 import com.mobilecloud.ui.console.pages.MonitoringPage
 import com.mobilecloud.ui.console.pages.NotificationsPage
 import com.mobilecloud.ui.console.pages.CdnPage
@@ -25,6 +28,8 @@ import com.mobilecloud.ui.console.pages.RegionsPage
 import com.mobilecloud.ui.console.pages.ObservabilityPage
 import com.mobilecloud.ui.console.pages.OverviewPage
 import com.mobilecloud.ui.console.pages.ProjectsPage
+import com.mobilecloud.ui.console.pages.ReservePage
+import com.mobilecloud.ui.console.pages.SecurityHubPage
 import com.mobilecloud.ui.console.pages.SettingsPage
 import com.mobilecloud.ui.console.pages.SpeedPage
 import com.mobilecloud.ui.console.pages.StoragePage
@@ -44,11 +49,13 @@ fun ConsoleRoutes(store: ConsoleStore, route: String, onNavigate: (String) -> Un
         "/projects" -> ProjectsPage(store)
         "/deployments" -> DeploymentsPage(store)
         "/builds" -> BuildsPage(store)
+        "/github" -> GitHubPage(store)
         "/logs" -> LogsPage(store)
         "/analytics" -> AnalyticsPage(store)
         "/monitoring" -> MonitoringPage(store)
         "/observability" -> ObservabilityPage(store)
         "/speed" -> SpeedPage(store)
+        "/security" -> SecurityHubPage(store, onNavigate)
         "/firewall" -> FirewallPage(store)
         "/notifications" -> NotificationsPage(store)
         "/device" -> DevicePage(store)
@@ -57,6 +64,9 @@ fun ConsoleRoutes(store: ConsoleStore, route: String, onNavigate: (String) -> Un
         "/regions" -> RegionsPage(store)
         "/cdn" -> CdnPage(store)
         "/fleet" -> FleetPage(store)
+        "/mesh" -> MeshPage(store)
+        "/chains" -> ChainsPage(store)
+        "/reserve" -> ReservePage(store)
         "/furlpay" -> FurlPayPage(store)
         "/compliance" -> CompliancePage(store)
         "/domains" -> DomainsPage(store)

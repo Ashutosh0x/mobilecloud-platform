@@ -13,7 +13,7 @@
 //!   --authorized-key <hex-encoded-ed25519-public-key>
 //! ```
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use clap::Parser;
 use ed25519_dalek::VerifyingKey;
 use mobilecloud_tunnel::relay::{RelayConfig, TunnelRelay};
@@ -37,6 +37,10 @@ struct Cli {
     #[arg(short, long, env = "MC_DOMAIN")]
     domain: String,
 
+    /// Relay identity enforced during tunnel client handshakes (defaults to `--domain`).
+    #[arg(long, env = "MC_RELAY_ID")]
+    relay_id: Option<String>,
+
     /// Authorized Ed25519 public keys (32-byte hex-encoded, can be repeated).
     #[arg(short = 'k', long = "authorized-key", value_parser = parse_verifying_key)]
     authorized_keys: Vec<VerifyingKey>,
@@ -44,20 +48,16 @@ struct Cli {
 
 /// Parse a hex-encoded Ed25519 public key.
 fn parse_verifying_key(s: &str) -> Result<VerifyingKey, String> {
-    let bytes = hex::decode(s)
-        .map_err(|e| format!("invalid hex for public key: {e}"))?;
+    let bytes = hex::decode(s).map_err(|e| format!("invalid hex for public key: {e}"))?;
 
-    let key_array: [u8; 32] = bytes
-        .try_into()
-        .map_err(|v: Vec<u8>| {
-            format!(
-                "public key must be 32 bytes (64 hex chars), got {} bytes",
-                v.len()
-            )
-        })?;
+    let key_array: [u8; 32] = bytes.try_into().map_err(|v: Vec<u8>| {
+        format!(
+            "public key must be 32 bytes (64 hex chars), got {} bytes",
+            v.len()
+        )
+    })?;
 
-    VerifyingKey::from_bytes(&key_array)
-        .map_err(|e| format!("invalid Ed25519 public key: {e}"))
+    VerifyingKey::from_bytes(&key_array).map_err(|e| format!("invalid Ed25519 public key: {e}"))
 }
 
 #[tokio::main]
@@ -78,16 +78,25 @@ async fn main() -> Result<()> {
         );
     }
 
+    let relay_id = cli
+        .relay_id
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .or_else(|| {
+            std::env::var("MOBILECLOUD_RELAY_ID")
+                .ok()
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty())
+        })
+        .unwrap_or_else(|| cli.domain.clone());
+
     let config = RelayConfig {
         tunnel_addr: cli.listen_tunnel,
         public_addr: cli.listen_public,
         domain: cli.domain.clone(),
         authorized_keys: cli.authorized_keys,
         // The relay's identity. A handshake made for another relay is refused.
-        relay_id: std::env::var("MOBILECLOUD_RELAY_ID")
-            .ok()
-            .filter(|value| !value.trim().is_empty())
-            .unwrap_or_else(|| cli.domain.clone()),
+        relay_id,
     };
 
     tracing::info!(

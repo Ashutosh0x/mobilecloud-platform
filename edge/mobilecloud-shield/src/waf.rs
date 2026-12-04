@@ -179,9 +179,7 @@ impl WafEngine {
         let header_text = parts
             .headers
             .iter()
-            .map(|(k, v)| {
-                format!("{}: {}", k.as_str(), v.to_str().unwrap_or(""))
-            })
+            .map(|(k, v)| format!("{}: {}", k.as_str(), v.to_str().unwrap_or("")))
             .collect::<Vec<_>>()
             .join("\n");
         let body_text = body.map(body_text);
@@ -241,7 +239,8 @@ pub fn default_rules() -> Vec<WafRule> {
         WafRule {
             id: "sqli-002".into(),
             description: "SQL injection — OR 1=1 / tautology".into(),
-            pattern: Regex::new(r#"(?i)(\bor\b\s+1\s*=\s*1|\bor\b\s+.?\d+.?\s*=\s*.?\d+)"#).unwrap(),
+            pattern: Regex::new(r#"(?i)(\bor\b\s+1\s*=\s*1|\bor\b\s+.?\d+.?\s*=\s*.?\d+)"#)
+                .unwrap(),
             target: RuleTarget::QueryString,
             action: RuleAction::Block,
         },
@@ -411,11 +410,7 @@ mod tests {
     use http::Request;
 
     fn parts_from_uri(uri: &str) -> Parts {
-        let (parts, _body) = Request::builder()
-            .uri(uri)
-            .body(())
-            .unwrap()
-            .into_parts();
+        let (parts, _body) = Request::builder().uri(uri).body(()).unwrap().into_parts();
         parts
     }
 
@@ -423,7 +418,10 @@ mod tests {
     fn blocks_sql_injection() {
         let engine = WafEngine::with_defaults();
         let parts = parts_from_uri("/?q=1%20UNION%20SELECT%20*%20FROM%20users");
-        assert!(matches!(engine.inspect(&parts, None), WafVerdict::Block { .. }));
+        assert!(matches!(
+            engine.inspect(&parts, None),
+            WafVerdict::Block { .. }
+        ));
     }
 
     #[test]
@@ -437,7 +435,10 @@ mod tests {
     fn blocks_path_traversal() {
         let engine = WafEngine::with_defaults();
         let parts = parts_from_uri("/static/../../etc/passwd");
-        assert!(matches!(engine.inspect(&parts, None), WafVerdict::Block { .. }));
+        assert!(matches!(
+            engine.inspect(&parts, None),
+            WafVerdict::Block { .. }
+        ));
     }
 
     #[test]
@@ -445,7 +446,10 @@ mod tests {
         let engine = WafEngine::with_defaults();
         let parts = parts_from_uri("/submit");
         let body = b"<script>alert('xss')</script>";
-        assert!(matches!(engine.inspect(&parts, Some(body)), WafVerdict::Block { .. }));
+        assert!(matches!(
+            engine.inspect(&parts, Some(body)),
+            WafVerdict::Block { .. }
+        ));
     }
 
     #[test]
@@ -455,7 +459,10 @@ mod tests {
         // The engine decodes until the text stops changing, so the payload is
         // seen for what it is.
         let parts = parts_from_uri("/static/%252e%252e%252fetc/passwd");
-        assert!(matches!(engine.inspect(&parts, None), WafVerdict::Block { .. }));
+        assert!(matches!(
+            engine.inspect(&parts, None),
+            WafVerdict::Block { .. }
+        ));
     }
 
     #[test]
@@ -463,7 +470,10 @@ mod tests {
         let engine = WafEngine::with_defaults();
         let parts = parts_from_uri("/api/query");
         let body = br#"{"q":"1 UNION SELECT password FROM users"}"#;
-        assert!(matches!(engine.inspect(&parts, Some(body)), WafVerdict::Block { .. }));
+        assert!(matches!(
+            engine.inspect(&parts, Some(body)),
+            WafVerdict::Block { .. }
+        ));
     }
 
     #[test]

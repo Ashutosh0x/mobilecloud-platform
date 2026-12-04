@@ -10,7 +10,9 @@
 //! All token comparisons are constant-time and every failure returns `401`
 //! rather than panicking, even when headers are missing or malformed.
 
+use std::collections::BTreeMap;
 use std::net::IpAddr;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::{
@@ -25,8 +27,15 @@ use serde::{Deserialize, Serialize};
 
 use crate::identity::{verify_signature, EnrollmentToken};
 use crate::node::{
-    FleetRegistry, HeartbeatOutcome, NodeCapabilities, NodeId, NodeInfo, NodeRole,
+    FleetRegistry, FleetRegistrySnapshot, HeartbeatOutcome, NodeCapabilities, NodeId, NodeInfo,
+    NodeRole,
 };
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct PersistedFleetState {
+    registry: FleetRegistrySnapshot,
+    device_keys: BTreeMap<String, String>,
+}
 
 /// Shared state for the fleet API.
 pub struct FleetApiState {
@@ -38,6 +47,53 @@ pub struct FleetApiState {
     pub enrollment_token: EnrollmentToken,
     /// Device public key (lowercase hex) bound to each enrolled node.
     pub device_keys: Arc<DashMap<NodeId, String>>,
+    /// Optional path where registry state + device keys + revocations persist across restarts.
+    pub state_path: Option<PathBuf>,
+}
+
+impl FleetApiState {
+    /// Load persisted nodes, device keys and revocations from `state_path` if present.
+    pub fn load_persisted(&self) -> std::io::Result<()> {
+        let Some(path) = &self.state_path else {
+            return Ok(());
+        };
+        if !path.exists() {
+            return Ok(());
+        }
+        let raw = std::fs::read_to_string(path)?;
+        let snapshot: PersistedFleetState = serde_json::from_str(&raw)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        self.registry.restore(snapshot.registry);
+        for (node_id, key) in snapshot.device_keys {
+            self.device_keys.insert(NodeId(node_id), key);
+        }
+        Ok(())
+    }
+
+    /// Atomically persist nodes, device keys and revocations when `state_path` is set.
+    pub fn persist(&self) -> std::io::Result<()> {
+        let Some(path) = &self.state_path else {
+            return Ok(());
+        };
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let device_keys = self
+            .device_keys
+            .iter()
+            .map(|entry| (entry.key().0.clone(), entry.value().clone()))
+            .collect();
+        let payload = PersistedFleetState {
+            registry: self.registry.snapshot(),
+            device_keys,
+        };
+        let encoded = serde_json::to_vec_pretty(&payload)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, encoded)?;
+        std::fs::rename(&tmp, path)?;
+        Ok(())
+    }
 }
 
 /// Constant-time string equality used for all secret comparisons.
@@ -66,10 +122,29 @@ fn device_id_for(state: &FleetApiState, key_hex: &str) -> Option<NodeId> {
         .map(|entry| entry.key().clone())
 }
 
+/// Canonical proof-of-possession payload signed by a device during enrollment.
+pub fn enroll_proof_message(
+    device_public_key_hex: &str,
+    hostname: &str,
+    ip: &str,
+    port: u16,
+) -> String {
+    format!(
+        "enroll:{}:{}:{}:{}",
+        device_public_key_hex.trim().to_ascii_lowercase(),
+        hostname.trim(),
+        ip.trim(),
+        port
+    )
+}
+
 /// Enrollment request payload.
 #[derive(Debug, Deserialize)]
 pub struct EnrollRequest {
     pub device_public_key_hex: String,
+    /// Hex-encoded Ed25519 signature proving possession of `device_public_key_hex`
+    /// over [`enroll_proof_message`].
+    pub proof_signature_hex: String,
     pub hostname: String,
     pub ip: String,
     pub port: u16,
@@ -110,21 +185,55 @@ async fn enroll(
         );
     }
 
-    // Idempotent per device public key: the same device always receives the
-    // same stable NodeId.
-    if let Some(existing) = device_id_for(&state, &req.device_public_key_hex) {
-        return (
-            StatusCode::OK,
-            Json(serde_json::json!({ "node_id": existing.as_str() })),
-        );
-    }
-
     let Ok(ip) = req.ip.parse::<IpAddr>() else {
         return (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({ "error": "invalid ip address" })),
         );
     };
+
+    // Cryptographic proof of possession: only a caller holding the private key
+    // for `device_public_key_hex` may enroll or re-enroll that identity.
+    let canonical_key = req.device_public_key_hex.trim().to_ascii_lowercase();
+    let Some(proof_sig) = hex::decode(&req.proof_signature_hex)
+        .ok()
+        .and_then(|bytes| bytes.try_into().ok())
+    else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "error": "malformed proof-of-possession signature" })),
+        );
+    };
+    let proof_msg = enroll_proof_message(&canonical_key, &req.hostname, &req.ip, req.port);
+    if !verify_signature(&canonical_key, proof_msg.as_bytes(), &proof_sig) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "error": "invalid device proof of possession" })),
+        );
+    }
+
+    // A revoked device may not come back under its old or a new node id.
+    if state.registry.is_device_revoked(&canonical_key) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "error": "device revoked" })),
+        );
+    }
+
+    // Idempotent per device public key: the same device always receives the
+    // same stable NodeId.
+    if let Some(existing) = device_id_for(&state, &canonical_key) {
+        if state.registry.is_revoked(&existing) {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(serde_json::json!({ "error": "device revoked" })),
+            );
+        }
+        return (
+            StatusCode::OK,
+            Json(serde_json::json!({ "node_id": existing.as_str() })),
+        );
+    }
 
     // The scheduler ranks nodes by their capabilities, so the numbers a node
     // reports about itself are bounded before they are stored. Without this a
@@ -135,19 +244,10 @@ async fn enroll(
             Json(serde_json::json!({ "error": error })),
         );
     }
-    // A revoked device may not come back under a new node id: the
-    // revocation follows the device key, which the node has to prove.
-    if state.registry.is_device_revoked(&req.device_public_key_hex) {
-        return (
-            StatusCode::FORBIDDEN,
-            Json(serde_json::json!({ "error": "device revoked" })),
-        );
-    }
     let node = NodeInfo::new(req.hostname, ip, req.port, req.role, req.capabilities);
     let id = state.registry.join(node);
-    state
-        .device_keys
-        .insert(id.clone(), req.device_public_key_hex);
+    state.device_keys.insert(id.clone(), canonical_key);
+    let _ = state.persist();
 
     (
         StatusCode::CREATED,
@@ -249,18 +349,15 @@ async fn list_nodes(
     )
 }
 
-async fn summary(
-    State(state): State<Arc<FleetApiState>>,
-    headers: HeaderMap,
-) -> impl IntoResponse {
+async fn summary(State(state): State<Arc<FleetApiState>>, headers: HeaderMap) -> impl IntoResponse {
     if !bearer_ok(&headers, &state.operator_token) {
         return (
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({ "error": "unauthorized" })),
         );
     }
-    let value = serde_json::to_value(state.registry.fleet_summary())
-        .unwrap_or(serde_json::Value::Null);
+    let value =
+        serde_json::to_value(state.registry.fleet_summary()).unwrap_or(serde_json::Value::Null);
     (StatusCode::OK, Json(value))
 }
 
@@ -277,7 +374,11 @@ async fn revoke_node(
     }
 
     let node_id = NodeId(id);
+    if let Some(key_hex) = state.device_keys.get(&node_id).map(|e| e.value().clone()) {
+        state.registry.revoke_device(&key_hex);
+    }
     if state.registry.revoke(&node_id) {
+        let _ = state.persist();
         (
             StatusCode::OK,
             Json(serde_json::json!({ "status": "revoked" })),
@@ -349,12 +450,17 @@ mod tests {
             operator_token: OP_TOKEN.into(),
             enrollment_token: EnrollmentToken::new(ENROLL_TOKEN.into()),
             device_keys: Arc::new(DashMap::new()),
+            state_path: None,
         })
     }
 
     fn enroll_body(identity: &DeviceIdentity) -> serde_json::Value {
+        let pub_hex = identity.public_key_hex();
+        let msg = enroll_proof_message(&pub_hex, "phone-1", "10.0.0.5", 3000);
+        let proof_sig = hex::encode(identity.sign(msg.as_bytes()));
         serde_json::json!({
-            "device_public_key_hex": identity.public_key_hex(),
+            "device_public_key_hex": pub_hex,
+            "proof_signature_hex": proof_sig,
             "hostname": "phone-1",
             "ip": "10.0.0.5",
             "port": 3000,
@@ -376,12 +482,7 @@ mod tests {
             .expect("build request")
     }
 
-    fn heartbeat_request(
-        id: &str,
-        seq: u64,
-        sig_hex: &str,
-        auth: Option<&str>,
-    ) -> Request<Body> {
+    fn heartbeat_request(id: &str, seq: u64, sig_hex: &str, auth: Option<&str>) -> Request<Body> {
         let mut builder = Request::builder()
             .method("POST")
             .uri(format!("/fleet/nodes/{id}/heartbeat"))
@@ -427,10 +528,7 @@ mod tests {
     /// The bytes a heartbeat signs: domain-separated from the enrolment
     /// message and carrying the time it was signed.
     fn heartbeat_sig(identity: &DeviceIdentity, node_id: &str, seq: u64) -> String {
-        let message = format!(
-            "heartbeat:{node_id}:{seq}:{}",
-            heartbeat_timestamp()
-        );
+        let message = format!("heartbeat:{node_id}:{seq}:{}", heartbeat_timestamp());
         hex::encode(identity.sign(message.as_bytes()))
     }
 
@@ -656,5 +754,68 @@ mod tests {
         assert!(constant_time_eq("abc", "abc"));
         assert!(!constant_time_eq("abc", "abd"));
         assert!(!constant_time_eq("abc", "abcd"));
+    }
+
+    #[tokio::test]
+    async fn enroll_rejects_bad_proof_of_possession() {
+        let state = state();
+        let target = DeviceIdentity::from_seed([7u8; 32]);
+        let imposter = DeviceIdentity::from_seed([9u8; 32]);
+        let pub_hex = target.public_key_hex();
+        let msg = enroll_proof_message(&pub_hex, "phone-1", "10.0.0.5", 3000);
+        let forged_sig = hex::encode(imposter.sign(msg.as_bytes()));
+        let body = serde_json::json!({
+            "device_public_key_hex": pub_hex,
+            "proof_signature_hex": forged_sig,
+            "hostname": "phone-1",
+            "ip": "10.0.0.5",
+            "port": 3000,
+            "role": "replica",
+            "capabilities": caps_json()
+        });
+        let resp = router(state)
+            .oneshot(enroll_request(Some(ENROLL_TOKEN), &body))
+            .await
+            .expect("request");
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn persisted_state_survives_restart_with_revocations() {
+        let path = std::env::temp_dir().join(format!(
+            "mc-fleet-state-{}.json",
+            uuid::Uuid::new_v4()
+        ));
+        let s1 = Arc::new(FleetApiState {
+            registry: Arc::new(FleetRegistry::new(local_node())),
+            operator_token: OP_TOKEN.into(),
+            enrollment_token: EnrollmentToken::new(ENROLL_TOKEN.into()),
+            device_keys: Arc::new(DashMap::new()),
+            state_path: Some(path.clone()),
+        });
+        let identity = DeviceIdentity::from_seed([11u8; 32]);
+        let node_id = enroll_ok(&s1, &identity).await;
+        let revoke = router(s1)
+            .oneshot(revoke_request(&node_id, Some("Bearer op-secret")))
+            .await
+            .expect("revoke");
+        assert_eq!(revoke.status(), StatusCode::OK);
+
+        let s2 = Arc::new(FleetApiState {
+            registry: Arc::new(FleetRegistry::new(local_node())),
+            operator_token: OP_TOKEN.into(),
+            enrollment_token: EnrollmentToken::new(ENROLL_TOKEN.into()),
+            device_keys: Arc::new(DashMap::new()),
+            state_path: Some(path.clone()),
+        });
+        s2.load_persisted().expect("reload");
+        assert!(s2.registry.is_revoked(&NodeId(node_id.clone())));
+        assert!(s2.registry.is_device_revoked(&identity.public_key_hex()));
+        let resp = router(s2)
+            .oneshot(enroll_request(Some(ENROLL_TOKEN), &enroll_body(&identity)))
+            .await
+            .expect("re-enroll rejected");
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+        let _ = std::fs::remove_file(&path);
     }
 }

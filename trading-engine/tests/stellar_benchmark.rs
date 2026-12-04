@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use trading_engine::stellar_execution::{
     build_payment, encode_account, transaction_hash, Chain, ExecError, ExecutionNetwork, Executor,
-    PaymentIntent, Phase,
+    IntentKind, PaymentIntent, Phase,
 };
 use trading_engine::stellar_reconciler::Reconciler;
 use trading_engine::stellar_signer::TestnetDevelopmentSigner;
@@ -49,24 +49,34 @@ struct Offline {
 }
 
 impl Chain for Offline {
-    fn load_account(&mut self, _: &str) -> Result<trading_engine::stellar_execution::AccountState, ExecError> {
-        Ok(trading_engine::stellar_execution::AccountState { sequence: 7, balance_stroops: 100_000_000 })
+    fn load_account(
+        &mut self,
+        _: &str,
+    ) -> Result<trading_engine::stellar_execution::AccountState, ExecError> {
+        Ok(trading_engine::stellar_execution::AccountState {
+            sequence: 7,
+            balance_stroops: 100_000_000,
+            balances: Vec::new(),
+        })
     }
     fn submit(&mut self, envelope: &str) -> Result<String, ExecError> {
-        self.submits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.submits
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         if self.timeout_on_submit {
             return Err(ExecError::Transport("timeout".into()));
         }
         transaction_hash(envelope).ok_or_else(|| ExecError::Transport("no hash".into()))
     }
     fn confirm(&mut self, _: &str) -> Result<Option<u32>, ExecError> {
-        self.confirms.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.confirms
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Ok(self.ledger)
     }
 }
 
 fn temp_path(name: &str) -> std::path::PathBuf {
-    let path = std::env::temp_dir().join(format!("mc-stellar-bench-{name}-{}.db", std::process::id()));
+    let path =
+        std::env::temp_dir().join(format!("mc-stellar-bench-{name}-{}.db", std::process::id()));
     let _ = std::fs::remove_file(&path);
     path
 }
@@ -151,6 +161,7 @@ fn benchmarks_the_stellar_execution_path() {
         intent_id: "bench".into(),
         phase: Phase::Signed,
         network: ExecutionNetwork::Testnet,
+        kind: IntentKind::Payment,
         envelope_b64: Some(envelope.clone()),
         hash: Some(hash.clone()),
         ledger: None,
@@ -158,6 +169,9 @@ fn benchmarks_the_stellar_execution_path() {
         destination: destination.clone(),
         asset: "native".into(),
         amount_stroops: 100,
+        quote_asset: String::new(),
+        quote_stroops: 0,
+        side: String::new(),
         reason: "benchmark".into(),
         attempts: 1,
         reconcile_attempts: 0,
@@ -180,14 +194,25 @@ fn benchmarks_the_stellar_execution_path() {
     let mut executor = Executor::new(
         ExecutionNetwork::Testnet,
         key.clone(),
-        Offline { submits: submits.clone(), confirms: confirms.clone(), ledger: Some(120), timeout_on_submit: false },
+        Offline {
+            submits: submits.clone(),
+            confirms: confirms.clone(),
+            ledger: Some(120),
+            timeout_on_submit: false,
+        },
         10_000_000,
         10_000,
     )
     .with_store(store);
     measure("execute (reserve + sign + submit + read)", 1_000, || {
         let mut one = intent(&format!("bench-{}", executor.account_address()));
-        one.intent_id = format!("bench-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+        one.intent_id = format!(
+            "bench-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
         let _ = executor.execute(&one);
     });
     let _ = std::fs::remove_file(&path);
@@ -202,6 +227,7 @@ fn benchmarks_the_stellar_execution_path() {
                 intent_id: format!("pending-{index}"),
                 phase: Phase::SubmissionUnknown,
                 network: ExecutionNetwork::Testnet,
+                kind: IntentKind::Payment,
                 envelope_b64: Some(envelope.clone()),
                 hash: Some(hash.clone()),
                 ledger: None,
@@ -209,6 +235,9 @@ fn benchmarks_the_stellar_execution_path() {
                 destination: destination.clone(),
                 asset: "native".into(),
                 amount_stroops: 100,
+                quote_asset: String::new(),
+                quote_stroops: 0,
+                side: String::new(),
                 reason: "benchmark".into(),
                 attempts: 1,
                 reconcile_attempts: 0,

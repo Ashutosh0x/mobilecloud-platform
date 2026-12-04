@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { realtime, type RealtimeEvent } from "@/lib/realtime";
 import { request, useCloud } from "@/lib/store";
 import { Icon } from "./Icons";
+import { Select } from "./Select";
 import { ClientTime } from "./Time";
 
 /**
@@ -125,9 +126,10 @@ export function LiveBuildsView() {
     if (node) node.scrollTop = node.scrollHeight;
   }, [events]);
 
+  const [selectedProjectId, setSelectedProjectId] = useState("");
   const selected = builds.find((build) => build.id === selectedId) ?? null;
   const projects = state.projects.filter((project) => project.repoUrl);
-  const projectId = projects[0]?.id ?? "";
+  const projectId = projects.find((project) => project.id === selectedProjectId)?.id ?? projects[0]?.id ?? "";
 
   function start(target: string) {
     if (!projectId || pending) return;
@@ -156,6 +158,14 @@ export function LiveBuildsView() {
           </p>
         </div>
         <div className="form-row">
+          <Select
+            ariaLabel="Project to build"
+            value={projectId}
+            disabled={!projects.length}
+            placeholder={projects.length ? "Project" : "No project with repository"}
+            options={projects.map((p) => ({ value: p.id, label: p.name }))}
+            onValueChange={setSelectedProjectId}
+          />
           <button className="ghost" type="button" disabled={!projectId || pending} onClick={() => start("android")}>
             Build Android
           </button>

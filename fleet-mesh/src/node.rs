@@ -175,6 +175,14 @@ pub struct FleetRegistry {
     local_node_id: NodeId,
 }
 
+/// Serializable snapshot of [`FleetRegistry`] state for restart persistence.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct FleetRegistrySnapshot {
+    pub nodes: Vec<NodeInfo>,
+    pub revoked: Vec<NodeId>,
+    pub revoked_devices: Vec<String>,
+}
+
 impl FleetRegistry {
     /// Revoke a device by its public key.
     ///
@@ -316,7 +324,10 @@ impl FleetRegistry {
 
     /// Return a snapshot of all registered nodes.
     pub fn list(&self) -> Vec<NodeInfo> {
-        self.nodes.iter().map(|entry| entry.value().clone()).collect()
+        self.nodes
+            .iter()
+            .map(|entry| entry.value().clone())
+            .collect()
     }
 
     /// Return only nodes that are online, available, and not revoked.
@@ -379,6 +390,43 @@ impl FleetRegistry {
             summary.total_npu_tops += node.capabilities.npu_tops;
         }
         summary
+    }
+
+    /// Capture the full registry state (excluding nothing) for durable persistence.
+    pub fn snapshot(&self) -> FleetRegistrySnapshot {
+        FleetRegistrySnapshot {
+            nodes: self
+                .nodes
+                .iter()
+                .filter(|entry| *entry.key() != self.local_node_id)
+                .map(|entry| entry.value().clone())
+                .collect(),
+            revoked: self.revoked.iter().map(|r| r.key().clone()).collect(),
+            revoked_devices: self
+                .revoked_devices
+                .iter()
+                .map(|r| r.key().clone())
+                .collect(),
+        }
+    }
+
+    /// Restore previously persisted nodes and revocation lists into the registry.
+    pub fn restore(&self, snapshot: FleetRegistrySnapshot) {
+        for id in snapshot.revoked {
+            self.revoked.insert(id);
+        }
+        for device in snapshot.revoked_devices {
+            self.revoked_devices.insert(device);
+        }
+        for mut node in snapshot.nodes {
+            if node.id == self.local_node_id {
+                continue;
+            }
+            if self.revoked.contains(&node.id) {
+                node.status = NodeStatus::Offline;
+            }
+            self.nodes.insert(node.id.clone(), node);
+        }
     }
 }
 
@@ -542,10 +590,7 @@ mod tests {
         assert!(registry.is_revoked(&id));
         // Revocation marks the node offline and removes it from availability.
         assert!(!registry.get(&id).unwrap().is_available());
-        assert!(!registry
-            .available_nodes()
-            .iter()
-            .any(|n| n.id == id));
+        assert!(!registry.available_nodes().iter().any(|n| n.id == id));
 
         // A revoked id may not re-join the fleet.
         let mut rejoin = test_node("victim");

@@ -41,11 +41,21 @@ pub struct ResolutionOutcome {
 
 impl ResolutionOutcome {
     fn refused() -> Self {
-        Self { rcode: RCODE_REFUSED, answers: Vec::new(), authorities: Vec::new(), zone: None }
+        Self {
+            rcode: RCODE_REFUSED,
+            answers: Vec::new(),
+            authorities: Vec::new(),
+            zone: None,
+        }
     }
 
     fn servfail() -> Self {
-        Self { rcode: RCODE_SERVFAIL, answers: Vec::new(), authorities: Vec::new(), zone: None }
+        Self {
+            rcode: RCODE_SERVFAIL,
+            answers: Vec::new(),
+            authorities: Vec::new(),
+            zone: None,
+        }
     }
 }
 
@@ -60,7 +70,11 @@ pub struct AuthoritativeResolver<S: DnsStore + 'static> {
 
 impl<S: DnsStore + 'static> AuthoritativeResolver<S> {
     pub fn new(store: Arc<S>, geo: Arc<GeoRouter>, metrics: Arc<Metrics>) -> Self {
-        Self { store, geo, metrics }
+        Self {
+            store,
+            geo,
+            metrics,
+        }
     }
 
     pub fn metrics(&self) -> &Arc<Metrics> {
@@ -68,7 +82,11 @@ impl<S: DnsStore + 'static> AuthoritativeResolver<S> {
     }
 
     /// Resolve a single question for a client.
-    pub async fn resolve(&self, question: &Question, client: Option<Ipv4Addr>) -> ResolutionOutcome {
+    pub async fn resolve(
+        &self,
+        question: &Question,
+        client: Option<Ipv4Addr>,
+    ) -> ResolutionOutcome {
         let outcome = self.resolve_inner(question, client).await;
         self.metrics.record_query(question.qtype, outcome.rcode);
         outcome
@@ -303,8 +321,10 @@ impl Question {
 /// * the value may carry parameters after a semicolon
 ///   (`letsencrypt.org; account=1234`) and may be written as a URL.
 pub fn caa_allows(records: &[crate::record::Record], ca_domain: &str) -> bool {
-    let caa: Vec<&crate::record::Record> =
-        records.iter().filter(|record| record.rtype() == TYPE_CAA).collect();
+    let caa: Vec<&crate::record::Record> = records
+        .iter()
+        .filter(|record| record.rtype() == TYPE_CAA)
+        .collect();
     if caa.is_empty() {
         return true;
     }
@@ -361,32 +381,98 @@ mod tests {
 
     async fn resolver_with_furlpay() -> AuthoritativeResolver<MemoryStore> {
         let store = Arc::new(MemoryStore::new());
-        store.create_zone(Zone::new("furlpay.com", "ashutosh0x")).await.unwrap();
+        store
+            .create_zone(Zone::new("furlpay.com", "ashutosh0x"))
+            .await
+            .unwrap();
         let mut records = vec![
-            Record::new("furlpay.com", "@", RecordType::A, "203.0.113.10", 300, None, false).unwrap(),
-            Record::new("furlpay.com", "www", RecordType::Cname, "furlpay.com", 300, None, true).unwrap(),
-            Record::new("furlpay.com", "auth", RecordType::Cname, "edge.furlpay.com", 300, None, true).unwrap(),
-            Record::new("furlpay.com", "@", RecordType::Mx, "mail.furlpay.com", 300, Some(10), false).unwrap(),
-            Record::new("furlpay.com", "@", RecordType::Txt, "v=spf1 ~all", 300, None, false).unwrap(),
+            Record::new(
+                "furlpay.com",
+                "@",
+                RecordType::A,
+                "203.0.113.10",
+                300,
+                None,
+                false,
+            )
+            .unwrap(),
+            Record::new(
+                "furlpay.com",
+                "www",
+                RecordType::Cname,
+                "furlpay.com",
+                300,
+                None,
+                true,
+            )
+            .unwrap(),
+            Record::new(
+                "furlpay.com",
+                "auth",
+                RecordType::Cname,
+                "edge.furlpay.com",
+                300,
+                None,
+                true,
+            )
+            .unwrap(),
+            Record::new(
+                "furlpay.com",
+                "@",
+                RecordType::Mx,
+                "mail.furlpay.com",
+                300,
+                Some(10),
+                false,
+            )
+            .unwrap(),
+            Record::new(
+                "furlpay.com",
+                "@",
+                RecordType::Txt,
+                "v=spf1 ~all",
+                300,
+                None,
+                false,
+            )
+            .unwrap(),
         ];
         records.push(
-            Record::new("other.example", "@", RecordType::A, "198.51.100.1", 300, None, false).unwrap(),
+            Record::new(
+                "other.example",
+                "@",
+                RecordType::A,
+                "198.51.100.1",
+                300,
+                None,
+                false,
+            )
+            .unwrap(),
         );
         for record in records {
             if record.zone == "furlpay.com" {
                 store.put_record(record).await.unwrap();
             }
         }
-        AuthoritativeResolver::new(store, Arc::new(GeoRouter::default()), Arc::new(Metrics::new()))
+        AuthoritativeResolver::new(
+            store,
+            Arc::new(GeoRouter::default()),
+            Arc::new(Metrics::new()),
+        )
     }
 
     #[tokio::test]
     async fn answers_a_plain_a_record() {
         let resolver = resolver_with_furlpay().await;
-        let outcome = resolver.resolve(&Question::new("furlpay.com", TYPE_A), None).await;
+        let outcome = resolver
+            .resolve(&Question::new("furlpay.com", TYPE_A), None)
+            .await;
         assert_eq!(outcome.rcode, RCODE_NOERROR);
         assert_eq!(outcome.answers.len(), 1);
-        assert_eq!(outcome.answers[0].rdata, RData::A("203.0.113.10".parse().unwrap()));
+        assert_eq!(
+            outcome.answers[0].rdata,
+            RData::A("203.0.113.10".parse().unwrap())
+        );
         assert!(!outcome.answers[0].name.is_empty());
     }
 
@@ -394,12 +480,18 @@ mod tests {
     async fn proxied_records_answer_with_the_nearest_pop() {
         let resolver = resolver_with_furlpay().await;
         let outcome = resolver
-            .resolve(&Question::new("www.furlpay.com", TYPE_A), Some("203.0.113.5".parse().unwrap()))
+            .resolve(
+                &Question::new("www.furlpay.com", TYPE_A),
+                Some("203.0.113.5".parse().unwrap()),
+            )
             .await;
         assert_eq!(outcome.rcode, RCODE_NOERROR);
         // www is a proxied CNAME to furlpay.com, and furlpay.com's A is not
         // proxied, so the chain still terminates at the literal address.
-        assert!(outcome.answers.iter().any(|a| a.rdata == RData::A("203.0.113.10".parse().unwrap())));
+        assert!(outcome
+            .answers
+            .iter()
+            .any(|a| a.rdata == RData::A("203.0.113.10".parse().unwrap())));
     }
 
     #[tokio::test]
@@ -407,7 +499,9 @@ mod tests {
         let resolver = resolver_with_furlpay().await;
         // The apex exists (A, MX and TXT) but holds no AAAA, so the honest
         // answer is NODATA — NOERROR with the SOA — not NXDOMAIN.
-        let outcome = resolver.resolve(&Question::new("furlpay.com", TYPE_AAAA), None).await;
+        let outcome = resolver
+            .resolve(&Question::new("furlpay.com", TYPE_AAAA), None)
+            .await;
         assert_eq!(outcome.rcode, RCODE_NOERROR);
         assert!(outcome.answers.is_empty());
         assert_eq!(outcome.authorities.len(), 1, "NODATA must carry the SOA");
@@ -416,7 +510,9 @@ mod tests {
     #[tokio::test]
     async fn returns_nxdomain_for_an_unknown_name_in_our_zone() {
         let resolver = resolver_with_furlpay().await;
-        let outcome = resolver.resolve(&Question::new("nope.furlpay.com", TYPE_A), None).await;
+        let outcome = resolver
+            .resolve(&Question::new("nope.furlpay.com", TYPE_A), None)
+            .await;
         assert_eq!(outcome.rcode, RCODE_NXDOMAIN);
         assert!(outcome.answers.is_empty());
     }
@@ -424,7 +520,9 @@ mod tests {
     #[tokio::test]
     async fn refuses_zones_we_do_not_own() {
         let resolver = resolver_with_furlpay().await;
-        let outcome = resolver.resolve(&Question::new("example.org", TYPE_A), None).await;
+        let outcome = resolver
+            .resolve(&Question::new("example.org", TYPE_A), None)
+            .await;
         assert_eq!(outcome.rcode, RCODE_REFUSED);
         assert!(outcome.zone.is_none());
     }
@@ -432,15 +530,23 @@ mod tests {
     #[tokio::test]
     async fn follows_cnames_that_stay_inside_our_zones() {
         let resolver = resolver_with_furlpay().await;
-        let outcome = resolver.resolve(&Question::new("auth.furlpay.com", TYPE_CNAME), None).await;
+        let outcome = resolver
+            .resolve(&Question::new("auth.furlpay.com", TYPE_CNAME), None)
+            .await;
         assert_eq!(outcome.rcode, RCODE_NOERROR);
         assert_eq!(outcome.answers.len(), 1);
-        assert_eq!(outcome.answers[0].rdata, RData::Name("edge.furlpay.com".into()));
+        assert_eq!(
+            outcome.answers[0].rdata,
+            RData::Name("edge.furlpay.com".into())
+        );
     }
 
     #[tokio::test]
     async fn longest_zone_wins() {
-        let zones = vec![Zone::new("furlpay.com", "a"), Zone::new("auth.furlpay.com", "b")];
+        let zones = vec![
+            Zone::new("furlpay.com", "a"),
+            Zone::new("auth.furlpay.com", "b"),
+        ];
         let matched = longest_matching_zone(&zones, "login.auth.furlpay.com").unwrap();
         assert_eq!(matched.domain, "auth.furlpay.com");
     }
@@ -459,7 +565,10 @@ mod tests {
         .unwrap();
         assert!(caa_allows(std::slice::from_ref(&allow), "letsencrypt.org"));
         assert!(!caa_allows(&[allow], "evil-ca.example"));
-        assert!(caa_allows(&[], "anything"), "no CAA means issuance is unrestricted");
+        assert!(
+            caa_allows(&[], "anything"),
+            "no CAA means issuance is unrestricted"
+        );
     }
 
     #[test]
@@ -493,7 +602,10 @@ mod tests {
             false,
         )
         .unwrap();
-        assert!(caa_allows(std::slice::from_ref(&with_parameters), "letsencrypt.org"));
+        assert!(caa_allows(
+            std::slice::from_ref(&with_parameters),
+            "letsencrypt.org"
+        ));
 
         let as_url = Record::new(
             "furlpay.com",
@@ -542,20 +654,40 @@ mod tests {
     async fn an_any_question_is_answered_minimally() {
         // RFC 8482 §4.1.1: the answer carries the SOA and no record data.
         let resolver = resolver_with_furlpay().await;
-        let outcome = resolver.resolve(&Question::new("furlpay.com", TYPE_ANY), None).await;
+        let outcome = resolver
+            .resolve(&Question::new("furlpay.com", TYPE_ANY), None)
+            .await;
         assert_eq!(outcome.rcode, RCODE_NOERROR);
-        assert!(outcome.answers.is_empty(), "ANY must not return the record data");
-        assert_eq!(outcome.authorities.len(), 1, "the SOA must still be present");
+        assert!(
+            outcome.answers.is_empty(),
+            "ANY must not return the record data"
+        );
+        assert_eq!(
+            outcome.authorities.len(),
+            1,
+            "the SOA must still be present"
+        );
     }
 
     #[tokio::test]
     async fn the_synthesised_serial_is_stable_between_changes() {
         let store = Arc::new(MemoryStore::new());
-        store.create_zone(Zone::new("stable.com", "owner")).await.unwrap();
+        store
+            .create_zone(Zone::new("stable.com", "owner"))
+            .await
+            .unwrap();
         store
             .put_record(
-                Record::new("stable.com", "@", RecordType::A, "203.0.113.10", 300, None, false)
-                    .unwrap(),
+                Record::new(
+                    "stable.com",
+                    "@",
+                    RecordType::A,
+                    "203.0.113.10",
+                    300,
+                    None,
+                    false,
+                )
+                .unwrap(),
             )
             .await
             .unwrap();
@@ -566,8 +698,12 @@ mod tests {
         );
 
         // A negative answer carries the SOA, which is where the serial lives.
-        let first = resolver.resolve(&Question::new("stable.com", TYPE_AAAA), None).await;
-        let second = resolver.resolve(&Question::new("stable.com", TYPE_AAAA), None).await;
+        let first = resolver
+            .resolve(&Question::new("stable.com", TYPE_AAAA), None)
+            .await;
+        let second = resolver
+            .resolve(&Question::new("stable.com", TYPE_AAAA), None)
+            .await;
         assert_eq!(first.authorities.len(), 1);
         assert_eq!(second.authorities.len(), 1);
         let serial = |outcome: &ResolutionOutcome| match &outcome.authorities[0].rdata {
@@ -582,7 +718,9 @@ mod tests {
     #[tokio::test]
     async fn txt_lookups_work_for_acme_challenges() {
         let resolver = resolver_with_furlpay().await;
-        let outcome = resolver.resolve(&Question::new("furlpay.com", TYPE_TXT), None).await;
+        let outcome = resolver
+            .resolve(&Question::new("furlpay.com", TYPE_TXT), None)
+            .await;
         assert_eq!(outcome.rcode, RCODE_NOERROR);
         assert_eq!(outcome.answers.len(), 1);
     }
@@ -597,19 +735,39 @@ mod tests {
         store.create_zone(zone).await.unwrap();
         store
             .put_record(
-                Record::new("furlpay.com", "cdn", RecordType::A, "203.0.113.99", 300, None, true)
-                    .unwrap(),
+                Record::new(
+                    "furlpay.com",
+                    "cdn",
+                    RecordType::A,
+                    "203.0.113.99",
+                    300,
+                    None,
+                    true,
+                )
+                .unwrap(),
             )
             .await
             .unwrap();
         store
             .put_record(
-                Record::new("furlpay.com", "cdn", RecordType::Aaaa, "2001:db8::1", 300, None, true)
-                    .unwrap(),
+                Record::new(
+                    "furlpay.com",
+                    "cdn",
+                    RecordType::Aaaa,
+                    "2001:db8::1",
+                    300,
+                    None,
+                    true,
+                )
+                .unwrap(),
             )
             .await
             .unwrap();
-        AuthoritativeResolver::new(store, Arc::new(GeoRouter::default()), Arc::new(Metrics::new()))
+        AuthoritativeResolver::new(
+            store,
+            Arc::new(GeoRouter::default()),
+            Arc::new(Metrics::new()),
+        )
     }
 
     #[tokio::test]
@@ -617,30 +775,53 @@ mod tests {
         // An IPv6 peer cannot be placed in the IPv4 client table, so the server
         // passes `None`; the answer must still be an edge PoP, never the origin.
         let resolver = resolver_with_proxied_records(true).await;
-        let outcome = resolver.resolve(&Question::new("cdn.furlpay.com", TYPE_A), None).await;
+        let outcome = resolver
+            .resolve(&Question::new("cdn.furlpay.com", TYPE_A), None)
+            .await;
         assert_eq!(outcome.rcode, RCODE_NOERROR);
         assert_eq!(outcome.answers.len(), 1);
-        assert_eq!(outcome.answers[0].rdata, RData::A("192.0.2.10".parse().unwrap()));
-        assert_ne!(outcome.answers[0].rdata, RData::A("203.0.113.99".parse().unwrap()));
+        assert_eq!(
+            outcome.answers[0].rdata,
+            RData::A("192.0.2.10".parse().unwrap())
+        );
+        assert_ne!(
+            outcome.answers[0].rdata,
+            RData::A("203.0.113.99".parse().unwrap())
+        );
     }
 
     #[tokio::test]
     async fn proxied_aaaa_is_withheld_as_nodata() {
         let resolver = resolver_with_proxied_records(true).await;
-        let outcome = resolver.resolve(&Question::new("cdn.furlpay.com", TYPE_AAAA), None).await;
+        let outcome = resolver
+            .resolve(&Question::new("cdn.furlpay.com", TYPE_AAAA), None)
+            .await;
         assert_eq!(outcome.rcode, RCODE_NOERROR);
-        assert!(outcome.answers.is_empty(), "a proxied AAAA must not leak its origin");
-        assert_eq!(outcome.authorities.len(), 1, "the withheld answer is a NODATA + SOA");
+        assert!(
+            outcome.answers.is_empty(),
+            "a proxied AAAA must not leak its origin"
+        );
+        assert_eq!(
+            outcome.authorities.len(),
+            1,
+            "the withheld answer is a NODATA + SOA"
+        );
     }
 
     #[tokio::test]
     async fn geo_disabled_answers_the_literal_value() {
         let resolver = resolver_with_proxied_records(false).await;
         let outcome = resolver
-            .resolve(&Question::new("cdn.furlpay.com", TYPE_A), Some("203.0.113.5".parse().unwrap()))
+            .resolve(
+                &Question::new("cdn.furlpay.com", TYPE_A),
+                Some("203.0.113.5".parse().unwrap()),
+            )
             .await;
         assert_eq!(outcome.rcode, RCODE_NOERROR);
         assert_eq!(outcome.answers.len(), 1);
-        assert_eq!(outcome.answers[0].rdata, RData::A("203.0.113.99".parse().unwrap()));
+        assert_eq!(
+            outcome.answers[0].rdata,
+            RData::A("203.0.113.99".parse().unwrap())
+        );
     }
 }

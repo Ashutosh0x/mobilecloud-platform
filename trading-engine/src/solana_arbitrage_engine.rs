@@ -141,7 +141,11 @@ impl ArbitrageEngine {
         if amm_quote.ant_bid_price <= clob_quote.ant_ask_price {
             return None; // spread inverted or zero — nothing to capture
         }
-        if trade_size_ant > amm_quote.available_liquidity_ant.min(clob_quote.available_liquidity_ant) {
+        if trade_size_ant
+            > amm_quote
+                .available_liquidity_ant
+                .min(clob_quote.available_liquidity_ant)
+        {
             return None; // venue cannot absorb the size
         }
 
@@ -151,13 +155,15 @@ impl ArbitrageEngine {
         // Integer-exact fee model: fee = notional * bps / 10_000 (in
         // micro-USDC·share domain → divide by 1_000_000 to normalize).
         let clob_fee = notional * (BACKPACK_TAKER_FEE_BPS as u128) / (10_000 * MICRO_USDC as u128);
-        let amm_fee =
-            ((amm_quote.ant_bid_price as u128) * (trade_size_ant as u128) * (RAYDIUM_SWAP_FEE_BPS as u128))
-                / (10_000 * MICRO_USDC as u128);
+        let amm_fee = ((amm_quote.ant_bid_price as u128)
+            * (trade_size_ant as u128)
+            * (RAYDIUM_SWAP_FEE_BPS as u128))
+            / (10_000 * MICRO_USDC as u128);
         let estimated_fees_micro_usdc =
             (clob_fee + amm_fee) as u64 + micro_usdc_from_lamports(self.jito_tip_lamports);
 
-        let gross_profit = (gross_spread_per_share as u128 * trade_size_ant as u128) / MICRO_USDC as u128;
+        let gross_profit =
+            (gross_spread_per_share as u128 * trade_size_ant as u128) / MICRO_USDC as u128;
 
         // Invariant 4: slippage guard — the gross spread must be within the
         // hard band relative to the AMM mid price.

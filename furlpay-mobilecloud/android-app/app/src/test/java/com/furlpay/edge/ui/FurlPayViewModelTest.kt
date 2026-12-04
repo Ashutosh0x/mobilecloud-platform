@@ -5,9 +5,11 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.furlpay.edge.FurlPayApp
 import com.furlpay.edge.data.EdgeRepository
+import com.furlpay.edge.data.EdgeStatusRepository
 import com.furlpay.edge.data.FurlPayDatabase
 import com.furlpay.edge.data.NetworkMonitor
 import com.furlpay.edge.data.SyncCheckpointEntity
+import com.furlpay.edge.security.DeviceSessionManager
 import com.furlpay.edge.sync.SyncFrames
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -26,7 +28,7 @@ import org.robolectric.RobolectricTestRunner
 import java.util.concurrent.Executors
 
 /**
- * Verifies the Room SSOT + prefs → [MobileCloudUiState] mapping.
+ * Verifies the Room SSOT + prefs â†’ [MobileCloudUiState] mapping.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -35,6 +37,8 @@ class FurlPayViewModelTest {
     private lateinit var app: Application
     private lateinit var db: FurlPayDatabase
     private lateinit var repository: EdgeRepository
+    private lateinit var statusRepository: EdgeStatusRepository
+    private lateinit var sessionManager: DeviceSessionManager
 
     @Before
     fun setUp() {
@@ -47,6 +51,14 @@ class FurlPayViewModelTest {
             .allowMainThreadQueries()
             .build()
         repository = EdgeRepository(db, SyncFrames.json)
+        statusRepository = EdgeStatusRepository(db)
+        // The mTLS client is built lazily, so constructing the manager never
+        // touches the hardware Keystore inside a unit test.
+        sessionManager = DeviceSessionManager(
+            context = app,
+            sessionDao = db.nodeSessionDao(),
+            statusRepository = statusRepository
+        )
     }
 
     @After
@@ -58,7 +70,7 @@ class FurlPayViewModelTest {
     @Test
     fun mapsRepositorySnapshotIntoUiState() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
-        val viewModel = FurlPayViewModel(app, repository, NetworkMonitor(app))
+        val viewModel = FurlPayViewModel(app, repository, NetworkMonitor(app), statusRepository, sessionManager)
 
         repository.enqueuePaymentIntent(
             amountCents = 2_500,
@@ -81,7 +93,7 @@ class FurlPayViewModelTest {
     @Test
     fun reflectsEdgeActiveFlagFromPrefs() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
-        val viewModel = FurlPayViewModel(app, repository, NetworkMonitor(app))
+        val viewModel = FurlPayViewModel(app, repository, NetworkMonitor(app), statusRepository, sessionManager)
 
         FurlPayApp.nodePrefs(app).edit()
             .putBoolean(FurlPayApp.KEY_EDGE_ACTIVE, true)

@@ -46,7 +46,14 @@ export function App() {
       </nav>
 
       <main className="content">
-        {tab === 'overview' && <OverviewView online={sync.online} lastSyncedAt={sync.lastSyncedAt} />}
+        {tab === 'overview' && (
+          <OverviewView
+            online={sync.online}
+            lastSyncedAt={sync.lastSyncedAt}
+            socketStatus={sync.socketStatus}
+            onRetrySync={sync.retrySync}
+          />
+        )}
         {tab === 'send' && <SendView online={sync.online} outbox={sync.outbox} onEnqueue={sync.enqueue} />}
         {tab === 'activity' && (
           <ActivityView
@@ -54,6 +61,8 @@ export function App() {
             pendingCount={sync.pendingCount}
             conflictCount={sync.conflictCount}
             onFlush={sync.flush}
+            onRetry={sync.retryMutation}
+            onDiscard={sync.discardMutation}
           />
         )}
         {tab === 'fleet' && (

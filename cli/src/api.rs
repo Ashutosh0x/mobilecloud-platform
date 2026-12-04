@@ -29,7 +29,11 @@ pub struct ApiError {
 
 impl ApiError {
     pub fn new(status: u16, code: impl Into<String>, message: impl Into<String>) -> Self {
-        Self { status, code: code.into(), message: message.into() }
+        Self {
+            status,
+            code: code.into(),
+            message: message.into(),
+        }
     }
 }
 
@@ -114,8 +118,13 @@ fn decode_success(response: Response) -> Result<Value, ApiError> {
     if text.trim().is_empty() {
         return Ok(Value::Null);
     }
-    serde_json::from_str(&text)
-        .map_err(|_| ApiError::new(502, "invalid_response", "The server returned a response this client could not read."))
+    serde_json::from_str(&text).map_err(|_| {
+        ApiError::new(
+            502,
+            "invalid_response",
+            "The server returned a response this client could not read.",
+        )
+    })
 }
 
 /// Turns an error response into a message a person can act on. OAuth endpoints
@@ -172,7 +181,10 @@ pub fn normalize_server(input: &str) -> Result<String> {
     if url.path() != "/" && !url.path().is_empty() {
         bail!("Enter just the origin, for example https://console.example.com");
     }
-    let loopback = matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "::1" | "[::1]"));
+    let loopback = matches!(
+        url.host_str(),
+        Some("127.0.0.1" | "localhost" | "::1" | "[::1]")
+    );
     match url.scheme() {
         "https" => {}
         "http" if loopback => {}
@@ -188,10 +200,22 @@ mod tests {
 
     #[test]
     fn accepts_https_origins_and_loopback_http() {
-        assert_eq!(normalize_server("https://console.example.com").unwrap(), "https://console.example.com");
-        assert_eq!(normalize_server("https://console.example.com/").unwrap(), "https://console.example.com");
-        assert_eq!(normalize_server("http://127.0.0.1:3210").unwrap(), "http://127.0.0.1:3210");
-        assert_eq!(normalize_server("http://localhost:3210/").unwrap(), "http://localhost:3210");
+        assert_eq!(
+            normalize_server("https://console.example.com").unwrap(),
+            "https://console.example.com"
+        );
+        assert_eq!(
+            normalize_server("https://console.example.com/").unwrap(),
+            "https://console.example.com"
+        );
+        assert_eq!(
+            normalize_server("http://127.0.0.1:3210").unwrap(),
+            "http://127.0.0.1:3210"
+        );
+        assert_eq!(
+            normalize_server("http://localhost:3210/").unwrap(),
+            "http://localhost:3210"
+        );
     }
 
     #[test]
@@ -205,7 +229,10 @@ mod tests {
             "not a url",
             "",
         ] {
-            assert!(normalize_server(input).is_err(), "{input} should be rejected");
+            assert!(
+                normalize_server(input).is_err(),
+                "{input} should be rejected"
+            );
         }
     }
 }
