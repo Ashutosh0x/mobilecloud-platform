@@ -10,6 +10,8 @@ control/ledger plane** plus **ephemeral, self-healing edge nodes** (a Windows 11
 PC as the `primary` compute node and an Android phone as the `secondary` edge).
 Every "always-on" guarantee is backed by a deterministic recovery path rather
 than an assumption that a device stays up.
+ **Download the signed Android edge build:** [`mobilecloud-edge-1.0.0-autostart.apk`](https://github.com/Ashutosh0x/mobilecloud-platform/releases/download/mobilecloud-edge-v1.0.0-autostart/mobilecloud-edge-1.0.0-autostart.apk) · [release notes & checksums](https://github.com/Ashutosh0x/mobilecloud-platform/releases/tag/mobilecloud-edge-v1.0.0-autostart) · Windows installs as a boot-start service ([§3.6](#36-boot-time-autostart-power-on--serving-without-a-logon)).
+
 
 > **Core rule — financial isolation.** Authoritative ledgers, settlement logic
 > and signing keys live **only** in `control-plane/`. Edge nodes never hold
