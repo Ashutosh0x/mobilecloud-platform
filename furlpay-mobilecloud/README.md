@@ -224,6 +224,9 @@ cd android-app
 are isolated in `app/src/qpr2/AndroidManifest.xml` and only merged with
 `-Pfurlpay.qpr2MemoryBudget=true`.
 
+Prebuilt, signed artifact: [`mobilecloud-edge-v1.0.0-autostart.apk`](https://github.com/Ashutosh0x/mobilecloud-platform/releases/tag/mobilecloud-edge-v1.0.0-autostart)
+attached to the releases page (install notes, checksums and signing fingerprint there).
+
 ### 3.5 Web PWA (`web-app/`)
 
 ```bash
