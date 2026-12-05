@@ -235,6 +235,65 @@ npm run build
 npm run dev
 ```
 
+### 3.6 Boot-time autostart (power-on → serving, without a logon)
+
+Both edge nodes are designed to come back by themselves after a power loss, but
+the OS mechanism differs and neither can be faked.
+
+**Windows 11 — a service, never a shortcut.** Only a Windows service (or a
+scheduled task with the `AtStartup` trigger) runs before an interactive logon; a
+Startup-folder entry is logon-only and therefore unsuitable for an unattended
+node. Register the node supervisor with:
+
+| Setting | Value |
+| :--- | :--- |
+| Start type | `Automatic` — starts at boot in Session 0 |
+| Account | `LocalSystem` (needed to depend on `WslService`) |
+| Recovery | `sc.exe failure <svc> reset= 86400 actions= restart/5000/restart/15000/restart/60000` |
+| Dependency | `WslService` when the Docker stack runs inside WSL2 |
+| Health probe | `http://127.0.0.1:8080/healthz` (loopback only, `/metrics` alongside) |
+| Data | `%ProgramData%\<node>\` with SYSTEM + Administrators ACL only |
+
+The supervisor is the only component allowed to own long-lived children
+(`cloudflared`, the WSL stack): it spawns them with `CREATE_NO_WINDOW` and no
+stdio pipes, restarts them with capped exponential backoff, drains them on
+`Stop-Service`, and reports readiness independently of the heartbeat so a dead
+tunnel cannot stall the health loop. Measured idle cost on Windows 11: ~10 MB
+working set, one thread, 0 % CPU over a 10 s sample — the heartbeat parks while
+`control_plane_url` is still a placeholder, and the loopback tunnel probe only
+runs when a probe target is configured.
+
+**Android 12–17 — `BOOT_COMPLETED` receiver → permitted foreground service.**
+`RECEIVE_BOOT_COMPLETED` plus a non-exported receiver that starts the node:
+
+- the receiver may start the `specialUse` FGS directly — Android 15's boot
+  restriction only bans `dataSync`, `camera`, `mediaPlayback`, `phoneCall`,
+  `mediaProjection` and `microphone`, and throws
+  `ForegroundServiceStartNotAllowedException` for those;
+- an OS refusal falls back to an expedited **unique** `WorkManager` job, while a
+  15-minute unique periodic sweep (network-constrained) stays armed as the
+  safety net;
+- an explicit user pause is **durable**: it cancels both work requests and
+  survives reboots and package updates, so the watchdog can never resurrect a
+  node the user switched off;
+- the heartbeat cadence is adaptive rather than fixed — 60 s while healthy,
+  120 s in power-save or at moderate thermal status, and exponential backoff to
+  a 10-minute cap after consecutive failures;
+- a force-stopped app is not resurrected (that is the OS contract); the UI says
+  so instead of pretending otherwise.
+
+Acceptance for both platforms: reboot, do **not** log in, wait two heartbeat
+intervals, then check `GET /healthz` on the PC and the control plane's "last
+seen" for the phone.
+
+**Release artifact.** Tag
+[`mobilecloud-edge-v1.0.0-autostart`](https://github.com/Ashutosh0x/mobilecloud-platform/releases/tag/mobilecloud-edge-v1.0.0-autostart)
+ships `mobilecloud-edge-1.0.0-autostart.apk` — R8-minified, signed with the
+project's release key, SHA-256 published next to it. Sideload with
+`adb install -r mobilecloud-edge-1.0.0-autostart.apk`, open the app once, and
+accept the battery-exemption prompt the onboarding screen shows; from then on a
+reboot brings the node back without any interaction.
+
 ---
 
 ## 4. Certificate provisioning (private PKI for development)
@@ -345,6 +404,21 @@ Run these against a staging mesh before trusting the "always-on" claim.
    `online`/focus fallback replays the mutation; the badge advances through
    `Relayed to Cloud Ledger` → `Settled & Signed` (never "Completed" while
    offline). Cross-tab state stays consistent via `BroadcastChannel("furlpay-sync")`.
+
+
+**H. Windows power-on → serving, no logon**
+1. Reboot and stay on the sign-in screen (do not sign in).
+2. The node service is `Running` (`Get-Service <node-service>`) and
+   `curl http://127.0.0.1:8080/healthz` answers `200`.
+3. `sc.exe qfailure <node-service>` shows the 5 s / 15 s / 60 s restart policy;
+   kill the process and confirm the SCM restarts it.
+
+**I. Android reboot → node online**
+1. Reboot the phone and do not open the app.
+2. `adb shell dumpsys activity services com.furlpay.edge` shows the `specialUse`
+   foreground service and its persistent notification.
+3. The control plane's last-seen for the node advances within one heartbeat
+   interval; `dumpsys deviceidle whitelist` confirms the battery exemption.
 
 ---
 
